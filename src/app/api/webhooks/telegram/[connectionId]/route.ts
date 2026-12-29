@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
+  claimWebhookEventOnce,
   findActiveTemplateForConnection,
   getStoredConnectionWithTokens,
   recordSocialAutomationEvent,
@@ -20,6 +21,8 @@ import {
   handleTelegramWorkflowCommand,
   isWorkflowCommandText,
 } from '@/lib/telegramWorkflowBuilder';
+
+export const maxDuration = 60;
 
 interface TgMessageObj {
   message_id?: number;
@@ -129,6 +132,12 @@ export async function POST(
 
   try {
     const update = await request.json();
+    const updateId = update?.update_id ? String(update.update_id) : '';
+    if (updateId && !(await claimWebhookEventOnce(`tg:${connectionId}:${updateId}`))) {
+      return NextResponse.json({ ok: true, dedup: true });
+    }
+
+    const processUpdate = async () => {
 
     // 1. Handle Inline Button callback queries (Save Workflow, Toggle Workflow, Cancel)
     if (update.callback_query?.id) {
@@ -145,14 +154,14 @@ export async function POST(
           appOrigin: origin,
         });
       }
-      return NextResponse.json({ ok: true });
+      return;
     }
 
     // 2. Handle incoming message / channel_post
     const msg: TgMessageObj | undefined =
       update.message || update.edited_message || update.channel_post;
     if (!msg?.chat?.id || msg.from?.is_bot) {
-      return NextResponse.json({ ok: true });
+      return;
     }
 
     const chatId = String(msg.chat.id);
@@ -183,7 +192,7 @@ export async function POST(
       createdAt: msg.date ? new Date(msg.date * 1000).toISOString() : new Date().toISOString(),
     });
 
-    if (!text && attachments.length === 0) return NextResponse.json({ ok: true });
+    if (!text && attachments.length === 0) return;
 
     // 3. Conversational Agent Workflow Builder commands (/create, /workflows, /status, "Tạo workflow...")
     if (
@@ -198,15 +207,15 @@ export async function POST(
         text,
         appOrigin: origin,
       });
-      if (handled) return NextResponse.json({ ok: true });
+      if (handled) return;
     }
 
     // 4. 24/7 SOP-grounded AI Customer Auto-Reply
     if (conn.isPaused || conn.channelPermissions?.auto_reply_dm === false) {
-      return NextResponse.json({ ok: true, blocked: 'auto_reply_dm_disabled' });
+      return;
     }
     if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
-      return NextResponse.json({ ok: true, blocked: 'quota_exceeded' });
+      return;
     }
 
     const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
@@ -222,16 +231,16 @@ export async function POST(
         provider: 'policy-guard',
         status: 'skipped_by_policy',
       });
-      return NextResponse.json({ ok: true, blocked: 'no_running_template' });
+      return;
     }
     const tgPlatformCfg = activeTemplate.nodes.find(
       (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
     )?.platformConfig;
     if (tgPlatformCfg?.allowReplyDm === false) {
-      return NextResponse.json({ ok: true, blocked: 'canvas_dm_disabled' });
+      return;
     }
     if (!isWithinOperatingSchedule(activeTemplate.operatingSchedule || conn.operatingSchedule)) {
-      return NextResponse.json({ ok: true, blocked: 'outside_schedule' });
+      return;
     }
 
     const incomingSummary =
@@ -281,6 +290,15 @@ export async function POST(
       provider: orch.provider,
       status: sent.ok ? 'success' : 'failed',
       errorMessage: sent.ok ? undefined : sent.description,
+    });
+    };
+
+    after(async () => {
+      try {
+        await processUpdate();
+      } catch {
+        // Ignore background errors
+      }
     });
   } catch {
     // Always return 200 to prevent Telegram webhook retries

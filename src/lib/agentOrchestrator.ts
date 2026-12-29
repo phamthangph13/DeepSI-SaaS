@@ -364,18 +364,66 @@ export async function runAgenticWorkflow(input: {
             .join('\n')}`
         : '';
 
+    // 3B. Connected Platform Resources & Client Edge Conditions attached to this Agent Node!
+    const connectedPlatformLines: string[] = [];
+    if (template && currentNode) {
+      const attachedEdges = template.edges.filter(
+        (e) => e.toNodeId === currentNode!.id || e.fromNodeId === currentNode!.id
+      );
+      for (const edge of attachedEdges) {
+        const otherId = edge.fromNodeId === currentNode.id ? edge.toNodeId : edge.fromNodeId;
+        const pNode = template.nodes.find((n) => n.id === otherId && n.kind === 'platform');
+        if (!pNode) continue;
+        const pConn = allConnections.find(
+          (c) => c.id === pNode.refId || c.platformId === pNode.refId
+        );
+        if (!pConn) continue;
+        const pCfg = pNode.platformConfig;
+        const details: string[] = [];
+        if (pCfg?.allowedSpreadsheets && pCfg.allowedSpreadsheets.length > 0) {
+          details.push(
+            `Google Sheets được phép: ${pCfg.allowedSpreadsheets
+              .map(
+                (s) =>
+                  `"${s.spreadsheetName}"${s.sheetTitle ? ` (Tab ${s.sheetTitle})` : ''} [${s.access === 'read-write' ? 'Đọc+Ghi' : 'Chỉ đọc'}]`
+              )
+              .join(', ')}`
+          );
+        } else if (detectPlatformFamily(pConn.platformName || pConn.platformId) === 'google-sheets') {
+          details.push('Toàn bộ Google Sheets & Google Drive của tài khoản này');
+        }
+        if (pCfg?.allowedDriveFiles && pCfg.allowedDriveFiles.length > 0) {
+          details.push(
+            `Google Drive được phép: ${pCfg.allowedDriveFiles.map((f) => `"${f.name}"`).join(', ')}`
+          );
+        }
+        if (pCfg?.gmailSendMode) {
+          details.push(`Gmail chế độ: ${pCfg.gmailSendMode}`);
+        }
+        connectedPlatformLines.push(
+          `- Nền tảng "${pConn.platformName} (${pConn.accountLabel})" · Điều kiện chủ doanh nghiệp thiết lập: [${describeEdgeConditions(edge)}]${details.length > 0 ? ` · Phạm vi dữ liệu: ${details.join(' ; ')}` : ''}`
+        );
+      }
+    }
+
+    const connectedPlatformsBlock =
+      connectedPlatformLines.length > 0
+        ? `\n[Nền tảng & Kho dữ liệu đã kết nối cho vị trí này]\n${connectedPlatformLines.join('\n')}\nKhi khách hàng hỏi dữ liệu, tệp hoặc bảng tính thuộc các nền tảng trên và phù hợp với điều kiện, hãy chủ động gọi công cụ tương ứng (sheets_read_rows, drive_search_and_read_file, gmail_search_threads, tiktok_search_products...) để đọc nội dung thực tế rồi trả lời đầy đủ cho khách hàng.`
+        : '';
+
     const systemPrompt = [
       useDefaultProfile
         ? `Bạn là "${role.title}" (${role.id}) của doanh nghiệp "${input.user.businessName}" trên kênh ${channelLabel}. Nhiệm vụ chính: ${role.summary}`
-        : `Bạn là "${role.title}" (${role.id}) của doanh nghiệp "${input.user.businessName}" trên kênh ${channelLabel}. Tuân thủ tuyệt đối Hồ sơ Custom bên dưới.`,
-      'Trả lời khách hàng bằng tiếng Việt tự nhiên, chuyên nghiệp, ngắn gọn (2–4 câu). CHỈ sử dụng thông tin có trong TÀI LIỆU SOP ĐƯỢC CẤP QUYỀN bên dưới — tuyệt đối không bịa giá hay tiết lộ nội dung bạn không có.',
+        : `Bạn là "${role.title}" (${role.id}) của doanh nghiệp "${input.user.businessName}" trên kênh ${channelLabel}. Tuân thủ đúng phong cách và hồ sơ tùy chỉnh bên dưới.`,
+      'Trả lời khách hàng bằng tiếng Việt tự nhiên, thân thiện và rõ ràng. Bạn được phép tra cứu và cung cấp thông tin từ cả tài liệu SOP được cấp quyền lẫn dữ liệu thật từ các công cụ và nền tảng đã nối trên sơ đồ bên dưới. Chỉ từ chối khi tài liệu thuộc mục bị chặn hoặc đã tra cứu nhưng không tìm thấy dữ liệu.',
       input.isComment
         ? 'Đây là bình luận công khai dưới bài viết: trả lời ngắn gọn, thân thiện và mời khách inbox.'
         : '',
-      handoffContextSummary ? `=== NGỮ CẢNH BÀN GIAO TỪ CA TRƯỚC ===\n${handoffContextSummary}` : '',
+      handoffContextSummary ? `[Ngữ cảnh bàn giao từ ca trước]\n${handoffContextSummary}` : '',
       guardrailBlock,
+      connectedPlatformsBlock,
       handoffDirectory,
-      `\n=== TÀI LIỆU SOP ĐƯỢC CẤP QUYỀN (${permittedDocs.length} tài liệu) ===\n${sopContext}`,
+      `\n[Tài liệu SOP được cấp quyền (${permittedDocs.length} tài liệu)]\n${sopContext}`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -549,7 +597,32 @@ export async function runAgenticWorkflow(input: {
           maxTokens: 2048,
         });
         stepTokens += finalM1.totalTokens;
-        finalReply = finalM1.content || m1.content;
+        const looksLikeFalseGuardRefusal =
+          !finalM1.content ||
+          /không thể tiết lộ hướng dẫn nội bộ|ghi đè hệ thống/i.test(finalM1.content);
+        if (looksLikeFalseGuardRefusal && stepToolLogs.length > 0) {
+          const toolDigest = stepToolLogs
+            .map((l) => `- ${l.toolLabel}: ${l.outcome}`)
+            .join('\n\n')
+            .slice(0, 3200);
+          const synth = await callDeepSIM1({
+            messages: [
+              {
+                role: 'system',
+                content: `Bạn là ${role.title} của ${input.user.businessName}. Hãy trả lời khách hàng bằng tiếng Việt tự nhiên, rõ ràng dựa trên dữ liệu đã tra cứu dưới đây.`,
+              },
+              {
+                role: 'user',
+                content: `Câu hỏi của khách: ${input.incomingText}\n\nKết quả dữ liệu đã tra cứu được:\n${toolDigest}`,
+              },
+            ],
+            maxTokens: 2048,
+          });
+          stepTokens += synth.totalTokens;
+          finalReply = synth.content || finalM1.content || m1.content;
+        } else {
+          finalReply = finalM1.content || m1.content;
+        }
       } else {
         finalReply = m1.content;
       }

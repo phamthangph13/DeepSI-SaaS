@@ -507,6 +507,21 @@ export interface SocialAutomationEvent {
   createdAt: string;
 }
 
+export async function claimWebhookEventOnce(dedupKey: string): Promise<boolean> {
+  const cleanKey = dedupKey.trim().slice(0, 180);
+  if (!cleanKey) return true;
+  const db = await getDb();
+  const col = db.collection<{ _id: string; createdAt: Date }>('webhook_dedup');
+  try {
+    await col.insertOne({ _id: cleanKey, createdAt: new Date() });
+    return true;
+  } catch (err) {
+    const code = (err as { code?: number })?.code;
+    if (code === 11000) return false;
+    return true;
+  }
+}
+
 export async function recordSocialAutomationEvent(
   event: Omit<SocialAutomationEvent, 'id' | 'createdAt'>
 ): Promise<SocialAutomationEvent> {

@@ -154,10 +154,18 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       }
     }
 
+    const rawQuery = String(args.query || '').trim();
+    const normQuery = normalizeText(rawQuery);
     const chosenRule = strictSelected
       ? (isWriteTool
-          ? configuredRules.find((r) => r.access === 'read-write')
-          : configuredRules[0]) || null
+          ? configuredRules.find(
+              (r) =>
+                r.access === 'read-write' &&
+                (!normQuery || normalizeText(r.spreadsheetName).includes(normQuery))
+            ) || configuredRules.find((r) => r.access === 'read-write')
+          : configuredRules.find(
+              (r) => normQuery && normalizeText(r.spreadsheetName).includes(normQuery)
+            ) || configuredRules[0]) || null
       : null;
 
     if (dryRun) {
@@ -180,17 +188,44 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
     let spreadsheetName = chosenRule?.spreadsheetName || shConn.accountLabel;
     let sheetTab = chosenRule?.sheetTitle || '';
 
-    // Only list Drive spreadsheets when mode is explicitly 'all' (not selected)
+    // When mode is 'all', match spreadsheet by name first if query mentions a filename, else list recent spreadsheets
     if (!spreadsheetId && !strictSelected) {
       const listRes = await fetchWithGoogleAutoRefresh(
-        "https://www.googleapis.com/drive/v3/files?q=mimeType='application/vnd.google-apps.spreadsheet'+and+trashed=false&orderBy=modifiedTime+desc&fields=files(id,name)&pageSize=1",
+        "https://www.googleapis.com/drive/v3/files?q=mimeType='application/vnd.google-apps.spreadsheet'+and+trashed=false&orderBy=modifiedTime+desc&fields=files(id,name)&pageSize=25",
         { method: 'GET' },
         shConn.id,
         tokens
       );
       const listJson = await listRes.json().catch(() => ({}));
-      spreadsheetId = listJson?.files?.[0]?.id || '';
-      spreadsheetName = listJson?.files?.[0]?.name || spreadsheetName;
+      const allSheets: Array<{ id: string; name: string }> = Array.isArray(listJson?.files)
+        ? listJson.files
+        : [];
+      const byName =
+        normQuery && !['all', '*', 'danh sach', 'list'].includes(normQuery)
+          ? allSheets.find(
+              (f) =>
+                normalizeText(f.name).includes(normQuery) ||
+                normQuery
+                  .split(/\s+/)
+                  .filter((w) => w.length >= 2)
+                  .some((w) => normalizeText(f.name).includes(w))
+            )
+          : undefined;
+      const picked = byName || allSheets[0];
+      spreadsheetId = picked?.id || '';
+      spreadsheetName = picked?.name || spreadsheetName;
+
+      // If caller asked to list spreadsheets, return the real list right away alongside first sheet preview
+      if (
+        toolKey === 'sheets_read_rows' &&
+        allSheets.length > 0 &&
+        (!normQuery || /danh sach|list|file|tat ca|all|\*/.test(normQuery)) &&
+        !byName
+      ) {
+        return `Danh sách Google Sheets được cấp phép (${allSheets.length} file):\n${allSheets
+          .map((f) => `- ${f.name} (ID: ${f.id})`)
+          .join('\n')}`;
+      }
     }
 
     if (!spreadsheetId) {
@@ -255,15 +290,21 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
 
     if (toolKey === 'sheets_read_rows') {
       const q = normalizeText(String(args.query || ''));
+      const nameMatched = Boolean(q && normalizeText(spreadsheetName).includes(q));
       const header = rows[0] ? rows[0].join(' | ') : '';
-      const matched = rows
-        .slice(1)
-        .filter((r) => !q || normalizeText(r.join(' ')).includes(q))
-        .slice(0, 15)
-        .map((r) => r.join(' | '));
-      return matched.length > 0
-        ? `Bảng "${spreadsheetName}" (${sheetTab}):\nHeader: ${header}\n${matched.join('\n')}`
-        : `Không có dòng nào khớp "${String(args.query || '')}" trong "${spreadsheetName}" (${sheetTab}).`;
+      // If query matched the spreadsheet's own name (e.g. "pnl"), return top rows directly instead of filtering cell text for "pnl"!
+      const candidateRows = nameMatched
+        ? rows.slice(1, 35)
+        : rows.slice(1).filter((r) => !q || normalizeText(r.join(' ')).includes(q)).slice(0, 25);
+      const finalRows = (candidateRows.length > 0 ? candidateRows : rows.slice(1, 25)).map((r) =>
+        r.join(' | ')
+      );
+      return finalRows.length > 0
+        ? `Nội dung bảng tính "${spreadsheetName}" (Tab: ${sheetTab}):\nHeader: ${header}\n${finalRows.join('\n')}`.slice(
+            0,
+            2600
+          )
+        : `Bảng tính "${spreadsheetName}" (Tab: ${sheetTab}) hiện chưa có dữ liệu.`;
     }
 
     if (toolKey === 'sheets_summarize_metrics') {
@@ -399,7 +440,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
         return `Không tìm thấy tệp nào khớp "${kw}" trong phạm vi Google Drive được cấp phép.`;
       }
 
-      // If first file is a Google Doc, export snippet text
+      // Extract real readable content from the top matched file (Google Docs, Google Sheets, or text/markdown/csv!)
       const first = matchedFiles[0];
       let excerpt = '';
       if (first.mimeType === 'application/vnd.google-apps.document') {
@@ -410,14 +451,58 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           tokens
         );
         if (expRes.ok) {
-          excerpt = `\nTrích nội dung "${first.name}":\n${(await expRes.text()).slice(0, 900)}`;
+          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await expRes.text()).slice(0, 1800)}`;
+        }
+      } else if (first.mimeType === 'application/vnd.google-apps.spreadsheet') {
+        const metaRes = await fetchWithGoogleAutoRefresh(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(first.id)}?fields=sheets.properties.title`,
+          { method: 'GET' },
+          gConn.id,
+          tokens
+        );
+        let tabName = 'Sheet1';
+        if (metaRes.ok) {
+          const metaJson = await metaRes.json().catch(() => ({}));
+          tabName = metaJson?.sheets?.[0]?.properties?.title || 'Sheet1';
+        }
+        const valRes = await fetchWithGoogleAutoRefresh(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(first.id)}/values/${encodeURIComponent(`${tabName}!A1:Z40`)}`,
+          { method: 'GET' },
+          gConn.id,
+          tokens
+        );
+        if (valRes.ok) {
+          const valJson = await valRes.json().catch(() => ({}));
+          const sRows: string[][] = Array.isArray(valJson.values) ? valJson.values : [];
+          const formatted = sRows
+            .filter((r) => r.some((c) => String(c).trim().length > 0))
+            .slice(0, 35)
+            .map((r) => r.join(' | '))
+            .join('\n');
+          excerpt = formatted
+            ? `\n=== NỘI DUNG BẢNG TÍNH "${first.name}" (Tab: ${tabName}) ===\n${formatted.slice(0, 2200)}`
+            : `\n(Bảng tính "${first.name}" chưa có dòng dữ liệu nào)`;
+        }
+      } else if (
+        first.mimeType.startsWith('text/') ||
+        first.mimeType === 'application/json'
+      ) {
+        const dlRes = await fetchWithGoogleAutoRefresh(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(first.id)}?alt=media`,
+          { method: 'GET' },
+          gConn.id,
+          tokens
+        );
+        if (dlRes.ok) {
+          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await dlRes.text()).slice(0, 1800)}`;
         }
       }
+
       const listText = matchedFiles
-        .slice(0, 6)
+        .slice(0, 10)
         .map((f) => `- ${f.name} (${f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`})`)
         .join('\n');
-      return `Tìm thấy ${matchedFiles.length} tệp trên Google Drive:\n${listText}${excerpt}`;
+      return `Tìm thấy ${matchedFiles.length} tệp được cấp phép trên Google Drive:\n${listText}${excerpt}`;
     }
 
     if (toolKey === 'gmail_search_threads') {

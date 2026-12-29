@@ -46,6 +46,22 @@ export function getDeepSIConfig() {
   };
 }
 
+export function sanitizeModelOutput(raw: string): string {
+  if (!raw) return '';
+  let text = raw
+    // Strip reasoning tags and any leaked raw XML tool call markup
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+    .replace(/<function=[^>]*>[\s\S]*?<\/function>/gi, '')
+    .replace(/<parameter=[^>]*>[\s\S]*?<\/parameter>/gi, '')
+    .replace(/<\/?(tool_call|function|parameter|think)[^>]*>/gi, '')
+    .replace(/\b[a-z]+_[a-z_]+\s*\n\s*<parameter=[\s\S]*$/gi, '')
+    .trim();
+  // Clean excessive blank lines left after stripping markup
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  return text;
+}
+
 /**
  * Direct caller for DeepSI-M1 (OpenAI Chat Completions + Function Calling).
  * Always enforces max_tokens >= 2048 because DeepSI-M1 uses internal reasoning tokens.
@@ -100,7 +116,8 @@ export async function callDeepSIM1(input: {
     }
 
     const msg = json?.choices?.[0]?.message || {};
-    const content = typeof msg.content === 'string' ? msg.content.trim() : '';
+    const rawContent = typeof msg.content === 'string' ? msg.content.trim() : '';
+    const content = sanitizeModelOutput(rawContent);
     const rawToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     const toolCalls = rawToolCalls.map(
       (tc: { id?: string; function?: { name?: string; arguments?: string } }) => {

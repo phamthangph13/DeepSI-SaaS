@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
+  claimWebhookEventOnce,
   getAgentPolicy,
   listAgentRoles,
   recordSocialAutomationEvent,
@@ -14,6 +15,8 @@ import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
 import { createPendingApproval } from '@/lib/approvals';
+
+export const maxDuration = 60;
 
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const secrets = [
@@ -70,7 +73,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, ignored: true });
     }
 
-    const allRoles = await listAgentRoles();
+    const processMetaPayload = async () => {
+      const allRoles = await listAgentRoles();
 
     // ==================== INSTAGRAM WEBHOOK (DM + COMMENT + COMMENT-TO-DM) ====================
     if (payload.object === 'instagram') {
@@ -135,9 +139,11 @@ export async function POST(request: Request) {
         if (Array.isArray(entry.messaging)) {
           for (const msgEvent of entry.messaging) {
             const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
+            const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
             const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
             const isEcho = Boolean(msgEvent?.message?.is_echo);
             if (!senderId || !text || isEcho || senderId === igAccountId) continue;
+            if (mid && !(await claimWebhookEventOnce(`ig-dm:${mid}`))) continue;
 
             if (!activeTemplate) {
               await recordSocialAutomationEvent({
@@ -263,6 +269,7 @@ export async function POST(request: Request) {
             const commentText = val.text ? String(val.text).trim() : '';
             const fromId = val.from?.id ? String(val.from.id) : '';
             if (!commentId || !commentText || fromId === igAccountId) continue;
+            if (!(await claimWebhookEventOnce(`ig-cmt:${commentId}`))) continue;
 
             if (!activeTemplate) {
               await recordSocialAutomationEvent({
@@ -386,7 +393,7 @@ export async function POST(request: Request) {
           }
         }
       }
-      return NextResponse.json({ ok: true });
+      return;
     }
 
     for (const entry of payload.entry) {
@@ -455,10 +462,12 @@ export async function POST(request: Request) {
       if (Array.isArray(entry.messaging)) {
         for (const msgEvent of entry.messaging) {
           const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
+          const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
           const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
           const isEcho = Boolean(msgEvent?.message?.is_echo);
 
           if (!senderId || !text || isEcho || senderId === pageId) continue;
+          if (mid && !(await claimWebhookEventOnce(`fb-dm:${mid}`))) continue;
 
           if (!activeTemplate) {
             await recordSocialAutomationEvent({
@@ -597,6 +606,7 @@ export async function POST(request: Request) {
           const fromId = val.from?.id ? String(val.from.id) : '';
 
           if (!commentId || !commentText || fromId === pageId) continue;
+          if (!(await claimWebhookEventOnce(`fb-cmt:${commentId}`))) continue;
 
           if (!activeTemplate) {
             await recordSocialAutomationEvent({
@@ -720,6 +730,17 @@ export async function POST(request: Request) {
         }
       }
     }
+
+    };
+
+    // Return 200 OK immediately (<150ms) so Meta NEVER times out & retries the same message!
+    after(async () => {
+      try {
+        await processMetaPayload();
+      } catch (err) {
+        console.error('[DeepSI Meta Webhook Async]', err);
+      }
+    });
 
     return NextResponse.json({ ok: true });
   } catch (err) {

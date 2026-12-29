@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
+  claimWebhookEventOnce,
   recordSocialAutomationEvent,
   resolveWebhookConnection,
 } from '@/lib/cmsStore';
@@ -9,6 +10,8 @@ import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { isWithinOperatingSchedule } from '@/lib/governance';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
 import { sendZaloCustomerMessage, storeZaloMessage } from '@/lib/zaloOaApi';
+
+export const maxDuration = 60;
 
 function verifyZaloSignature(
   rawBody: string,
@@ -87,69 +90,65 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true }, { status: 200 });
   }
 
-  try {
-    const resolvedZalo = await resolveWebhookConnection(oaId);
-    const conn = resolvedZalo?.connection || null;
-    if (!conn || conn.status !== 'connected' || !conn.encryptedTokens) {
-      return NextResponse.json({ ok: true, skipped: 'no_connection' }, { status: 200 });
-    }
+  const zaloMsgId = payload.message?.msg_id ? String(payload.message.msg_id) : '';
+  if (zaloMsgId && !(await claimWebhookEventOnce(`zalo:${zaloMsgId}`))) {
+    return NextResponse.json({ ok: true, dedup: true }, { status: 200 });
+  }
 
-    const user = await findUserById(conn.userId);
-    if (!user || user.status !== 'active') {
-      return NextResponse.json({ ok: true }, { status: 200 });
-    }
+  after(async () => {
+    try {
+      const resolvedZalo = await resolveWebhookConnection(oaId);
+      const conn = resolvedZalo?.connection || null;
+      if (!conn || conn.status !== 'connected' || !conn.encryptedTokens) return;
 
-    if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
-      return NextResponse.json({ ok: true, skipped: 'quota_exceeded' }, { status: 200 });
-    }
+      const user = await findUserById(conn.userId);
+      if (!user || user.status !== 'active') return;
 
-    const tokens = decryptTokenPayload(conn.encryptedTokens) || {};
-    if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) {
-      return NextResponse.json({ ok: true, skipped: 'missing_token' }, { status: 200 });
-    }
+      if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
+        return;
+      }
 
-    // Always persist incoming Zalo message so Live Hub displays it even when Vercel US hits -501
-    await storeZaloMessage({
-      id: payload.message?.msg_id || `zl-in-${Date.now()}`,
-      userId: user.id,
-      connectionId: conn.id,
-      customerId: senderId,
-      customerName: `Khách Zalo #${senderId.slice(-6)}`,
-      isPage: false,
-      text: incomingText,
-      attachmentUrl: payload.message?.attachments?.[0]?.payload?.url,
-      attachmentType: payload.message?.attachments?.[0]?.type,
-      createdAt: new Date().toISOString(),
-    });
+      const tokens = decryptTokenPayload(conn.encryptedTokens) || {};
+      if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) return;
 
-    if (conn.isPaused || conn.channelPermissions?.auto_reply_dm === false) {
-      return NextResponse.json({ ok: true, blocked: 'auto_reply_dm_disabled' }, { status: 200 });
-    }
-
-    const activeTemplate = resolvedZalo?.activeTemplate || null;
-    if (!activeTemplate) {
-      await recordSocialAutomationEvent({
+      // Always persist incoming Zalo message so Live Hub displays it even when Vercel US hits -501
+      await storeZaloMessage({
+        id: payload.message?.msg_id || `zl-in-${Date.now()}`,
         userId: user.id,
         connectionId: conn.id,
-        platformName: conn.accountLabel,
-        kind: 'messenger_reply',
-        incomingText,
-        outputText:
-          '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Zalo OA này (vào Bước 4 · Vận hành để bật chạy).',
-        provider: 'policy-guard',
-        status: 'skipped_by_policy',
+        customerId: senderId,
+        customerName: `Khách Zalo #${senderId.slice(-6)}`,
+        isPage: false,
+        text: incomingText,
+        attachmentUrl: payload.message?.attachments?.[0]?.payload?.url,
+        attachmentType: payload.message?.attachments?.[0]?.type,
+        createdAt: new Date().toISOString(),
       });
-      return NextResponse.json({ ok: true, blocked: 'no_running_template' }, { status: 200 });
-    }
-    const zaloPlatformCfg = activeTemplate.nodes.find(
-      (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
-    )?.platformConfig;
-    if (zaloPlatformCfg?.allowReplyDm === false) {
-      return NextResponse.json({ ok: true, blocked: 'canvas_dm_disabled' }, { status: 200 });
-    }
-    if (!isWithinOperatingSchedule(activeTemplate.operatingSchedule || conn.operatingSchedule)) {
-      return NextResponse.json({ ok: true, blocked: 'outside_schedule' }, { status: 200 });
-    }
+
+      if (conn.isPaused || conn.channelPermissions?.auto_reply_dm === false) return;
+
+      const activeTemplate = resolvedZalo?.activeTemplate || null;
+      if (!activeTemplate) {
+        await recordSocialAutomationEvent({
+          userId: user.id,
+          connectionId: conn.id,
+          platformName: conn.accountLabel,
+          kind: 'messenger_reply',
+          incomingText,
+          outputText:
+            '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Zalo OA này (vào Bước 4 · Vận hành để bật chạy).',
+          provider: 'policy-guard',
+          status: 'skipped_by_policy',
+        });
+        return;
+      }
+      const zaloPlatformCfg = activeTemplate.nodes.find(
+        (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
+      )?.platformConfig;
+      if (zaloPlatformCfg?.allowReplyDm === false) return;
+      if (!isWithinOperatingSchedule(activeTemplate.operatingSchedule || conn.operatingSchedule)) {
+        return;
+      }
 
     const orch = await runAgenticWorkflow({
       user,
@@ -194,9 +193,10 @@ export async function POST(request: Request) {
       status: sendRes.ok ? 'success' : 'failed',
       errorMessage: sendRes.ok ? undefined : `Zalo (${sendRes.errorCode}): ${sendRes.message}`,
     });
-  } catch {
-    // Always return 200 to prevent Zalo Webhook retry storms
-  }
+    } catch {
+      // Prevent unhandled background errors
+    }
+  });
 
   return NextResponse.json({ ok: true }, { status: 200 });
 }
