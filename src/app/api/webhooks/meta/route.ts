@@ -140,10 +140,18 @@ export async function POST(request: Request) {
           for (const msgEvent of entry.messaging) {
             const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
             const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
+            const msgTs = typeof msgEvent?.timestamp === 'number' ? msgEvent.timestamp : 0;
             const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
             const isEcho = Boolean(msgEvent?.message?.is_echo);
             if (!senderId || !text || isEcho || senderId === igAccountId) continue;
+            if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
             if (mid && !(await claimWebhookEventOnce(`ig-dm:${mid}`))) continue;
+            const igCoolHash = crypto
+              .createHash('sha1')
+              .update(`${igAccountId}:${senderId}:${text.toLowerCase()}`)
+              .digest('hex')
+              .slice(0, 16);
+            if (!(await claimWebhookEventOnce(`ig-cool:${igCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
 
             if (!activeTemplate) {
               await recordSocialAutomationEvent({
@@ -463,11 +471,19 @@ export async function POST(request: Request) {
         for (const msgEvent of entry.messaging) {
           const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
           const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
+          const msgTs = typeof msgEvent?.timestamp === 'number' ? msgEvent.timestamp : 0;
           const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
           const isEcho = Boolean(msgEvent?.message?.is_echo);
 
           if (!senderId || !text || isEcho || senderId === pageId) continue;
+          if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
           if (mid && !(await claimWebhookEventOnce(`fb-dm:${mid}`))) continue;
+          const fbCoolHash = crypto
+            .createHash('sha1')
+            .update(`${pageId}:${senderId}:${text.toLowerCase()}`)
+            .digest('hex')
+            .slice(0, 16);
+          if (!(await claimWebhookEventOnce(`fb-cool:${fbCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
 
           if (!activeTemplate) {
             await recordSocialAutomationEvent({
