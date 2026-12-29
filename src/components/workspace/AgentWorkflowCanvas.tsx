@@ -1,0 +1,1304 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import {
+  Save,
+  Plus,
+  Link2,
+  Trash2,
+  Sparkles,
+  CheckCircle2,
+  X,
+  ArrowRight,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  LayoutGrid,
+  Search,
+  Play,
+  FolderPlus,
+  ChevronDown,
+  ChevronRight,
+} from 'lucide-react';
+import { DEPARTMENTS } from '@/data/agents';
+import type {
+  AgentWorkflowTemplate,
+  DynamicAgentRole,
+  PlatformConnection,
+  WorkflowEdge,
+  WorkflowNode,
+} from '@/lib/cmsStore';
+import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
+import { PlatformLogo } from '@/components/shared/PlatformLogo';
+
+const NODE_W = 212;
+const NODE_H = 82;
+
+const TRIGGER_PRESETS = [
+  'Khi có tin nhắn mới',
+  'Khi khách để lại SĐT',
+  'Chưa chốt sau 2 giờ',
+  'Khi tạo đơn nháp',
+  'Tồn kho chạm ngưỡng',
+  'Báo cáo 21:00',
+];
+
+const STARTER_BLUEPRINTS = [
+  {
+    id: 'sales-night',
+    label: 'Bán hàng đêm',
+    desc: 'Kênh chat → CSKH/Sales → Dữ liệu + Marketing',
+    departments: ['sales-cskh', 'data', 'marketing'] as const,
+    triggers: ['Khi khách để lại SĐT', 'Chưa chốt sau 2 giờ', 'Báo cáo 21:00'],
+  },
+  {
+    id: 'hr-ops',
+    label: 'Tuyển dụng HR',
+    desc: 'Kênh hồ sơ → Nhân sự HR nối tiếp nhau',
+    departments: ['hr', 'hr', 'hr'] as const,
+    triggers: ['Ứng viên nhận việc', 'Xếp lịch ca tuần đầu'],
+  },
+  {
+    id: 'ops-ceo',
+    label: 'Kho & Điều hành',
+    desc: 'Kênh đơn hàng → Vận hành & Kho → Điều hành',
+    departments: ['ops-finance', 'ops-finance', 'executive'] as const,
+    triggers: ['Đơn tăng đột biến', 'Tồn kho chạm ngưỡng'],
+  },
+] as const;
+
+function computeAutoLayout(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
+  if (nodes.length === 0) return nodes;
+  const depth = new Map<string, number>();
+
+  for (const n of nodes) {
+    depth.set(n.id, n.kind === 'platform' ? 0 : 1);
+  }
+
+  for (let pass = 0; pass < nodes.length; pass++) {
+    for (const e of edges) {
+      const dFrom = depth.get(e.fromNodeId);
+      const dTo = depth.get(e.toNodeId);
+      if (dFrom !== undefined && dTo !== undefined && dTo <= dFrom) {
+        depth.set(e.toNodeId, Math.min(5, dFrom + 1));
+      }
+    }
+  }
+
+  const columns = new Map<number, WorkflowNode[]>();
+  for (const n of nodes) {
+    const col = depth.get(n.id) ?? 1;
+    const list = columns.get(col) ?? [];
+    list.push(n);
+    columns.set(col, list);
+  }
+
+  const colKeys = Array.from(columns.keys()).sort((a, b) => a - b);
+  const colGap = 248;
+  const rowGap = 114;
+
+  const positioned = new Map<string, { x: number; y: number }>();
+  const maxRows = Math.max(...colKeys.map((k) => columns.get(k)?.length ?? 1));
+  const totalHeight = maxRows * rowGap;
+
+  colKeys.forEach((colKey, colIdx) => {
+    const colNodes = columns.get(colKey) ?? [];
+    const colHeight = colNodes.length * rowGap;
+    const startY = Math.max(40, (totalHeight - colHeight) / 2 + 40);
+    colNodes.forEach((n, rowIdx) => {
+      positioned.set(n.id, {
+        x: 40 + colIdx * colGap,
+        y: Math.round(startY + rowIdx * rowGap),
+      });
+    });
+  });
+
+  return nodes.map((n) => {
+    const pos = positioned.get(n.id);
+    return pos ? { ...n, x: pos.x, y: pos.y } : n;
+  });
+}
+
+function buildBlueprintGraph(
+  blueprintId: (typeof STARTER_BLUEPRINTS)[number]['id'],
+  connections: PlatformConnection[],
+  agents: DynamicAgentRole[]
+): { nodes: WorkflowNode[]; edges: WorkflowEdge[] } {
+  const tpl = STARTER_BLUEPRINTS.find((t) => t.id === blueprintId);
+  if (!tpl) return { nodes: [], edges: [] };
+
+  const rawNodes: WorkflowNode[] = [];
+  const nextEdges: WorkflowEdge[] = [];
+  const plts = connections.slice(0, 2);
+
+  plts.forEach((c) => {
+    rawNodes.push({ id: `plt-${c.platformId}`, kind: 'platform', refId: c.platformId, x: 0, y: 0 });
+  });
+
+  // Dynamically select real agents from MongoDB matching the blueprint's departments (zero hardcoded AG-xx IDs)
+  const chosenAgents: string[] = [];
+  for (const dept of tpl.departments) {
+    const candidate = agents.find(
+      (a) => a.department === dept && !chosenAgents.includes(a.id)
+    );
+    if (candidate) chosenAgents.push(candidate.id);
+  }
+  if (chosenAgents.length === 0) {
+    agents.slice(0, 3).forEach((a) => chosenAgents.push(a.id));
+  }
+
+  chosenAgents.forEach((agId) => {
+    rawNodes.push({ id: `ag-${agId}`, kind: 'agent', refId: agId, x: 0, y: 0 });
+  });
+
+  if (chosenAgents[0]) {
+    plts.forEach((c) => {
+      nextEdges.push({
+        id: `e-p-${c.platformId}-${chosenAgents[0]}`,
+        fromNodeId: `plt-${c.platformId}`,
+        toNodeId: `ag-${chosenAgents[0]}`,
+        trigger: 'Khi có tin nhắn mới',
+      });
+    });
+  }
+
+  for (let i = 0; i < chosenAgents.length - 1; i++) {
+    nextEdges.push({
+      id: `e-tpl-${i}-${chosenAgents[i]}-${chosenAgents[i + 1]}`,
+      fromNodeId: `ag-${chosenAgents[i]}`,
+      toNodeId: `ag-${chosenAgents[i + 1]}`,
+      trigger: tpl.triggers[i] || 'Chuyển giao tự động',
+    });
+  }
+
+  return { nodes: computeAutoLayout(rawNodes, nextEdges), edges: nextEdges };
+}
+
+export function AgentWorkflowCanvas({
+  connections,
+  agents,
+  activeAgentIds,
+}: {
+  connections: PlatformConnection[];
+  agents: DynamicAgentRole[];
+  activeAgentIds: string[];
+}) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  // Multi-template state
+  const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
+  const [activeTemplateId, setActiveTemplateId] = useState<string>('');
+  const [templateName, setTemplateName] = useState('Sơ đồ bán hàng 24/7');
+  const [templateDesc, setTemplateDesc] = useState('');
+  const [nodes, setNodes] = useState<WorkflowNode[]>([]);
+  const [edges, setEdges] = useState<WorkflowEdge[]>([]);
+
+  // Create template modal state
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newTplName, setNewTplName] = useState('');
+  const [newTplDesc, setNewTplDesc] = useState('');
+  const [newTplBlueprint, setNewTplBlueprint] = useState<
+    'empty' | (typeof STARTER_BLUEPRINTS)[number]['id']
+  >('sales-night');
+  const [creatingTpl, setCreatingTpl] = useState(false);
+
+  // Viewport pan & zoom
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [fitVersion, setFitVersion] = useState(0);
+  const [paletteOpen, setPaletteOpen] = useState(true);
+  const [paletteTab, setPaletteTab] = useState<'agents' | 'platforms'>('agents');
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteOnlyActive, setPaletteOnlyActive] = useState(false);
+  const [openDeptId, setOpenDeptId] = useState<string>('sales-cskh');
+
+  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [draggingNode, setDraggingNode] = useState<{
+    nodeId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const [panning, setPanning] = useState<{
+    startClientX: number;
+    startClientY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
+
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [loaded, setLoaded] = useState(false);
+
+  const triggerFit = useCallback(() => {
+    setFitVersion((v) => v + 1);
+  }, []);
+
+  const selectTemplateIntoEditor = useCallback(
+    (tpl: AgentWorkflowTemplate) => {
+      setActiveTemplateId(tpl.id);
+      setTemplateName(tpl.name);
+      setTemplateDesc(tpl.description || '');
+      setNodes(tpl.nodes ?? []);
+      setEdges(tpl.edges ?? []);
+      setSelectedEdgeId(null);
+      setConnectingFromId(null);
+      triggerFit();
+    },
+    [triggerFit]
+  );
+
+  // Auto-fit nodes cleanly in viewport
+  useEffect(() => {
+    if (fitVersion === 0) return;
+    const el = viewportRef.current;
+    if (!el || nodes.length === 0) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const minX = Math.min(...nodes.map((n) => n.x));
+    const minY = Math.min(...nodes.map((n) => n.y));
+    const maxX = Math.max(...nodes.map((n) => n.x + NODE_W));
+    const maxY = Math.max(...nodes.map((n) => n.y + NODE_H));
+
+    const contentW = Math.max(200, maxX - minX);
+    const contentH = Math.max(120, maxY - minY);
+    const padX = 56;
+    const padY = 64;
+
+    const scaleX = (rect.width - padX * 2) / contentW;
+    const scaleY = (rect.height - padY * 2) / contentH;
+    const nextZoom = Math.max(0.55, Math.min(1.05, Math.min(scaleX, scaleY)));
+
+    const centerX = minX + contentW / 2;
+    const centerY = minY + contentH / 2;
+
+    setZoom(Math.round(nextZoom * 100) / 100);
+    setPan({
+      x: Math.round(rect.width / 2 - centerX * nextZoom),
+      y: Math.round(rect.height / 2 - centerY * nextZoom),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitVersion]);
+
+  // Load user's saved workflow templates
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await fetch('/api/workspace/workflows');
+      if (!active) return;
+      if (res.ok) {
+        const data = await res.json();
+        const list = (data.templates ?? []) as AgentWorkflowTemplate[];
+        setTemplates(list);
+
+        const requestedId =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('template')
+            : null;
+
+        if (list.length > 0) {
+          const target = list.find((t) => t.id === requestedId) || list[0];
+          selectTemplateIntoEditor(target);
+        } else if (agents.length > 0) {
+          // Prepare an initial unsaved draft on canvas
+          const draft = buildBlueprintGraph('sales-night', connections, agents);
+          setNodes(draft.nodes);
+          setEdges(draft.edges);
+          setTemplateName('Kịch bản bán hàng ca đêm');
+          triggerFit();
+        }
+      }
+      setLoaded(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [connections, agents, selectTemplateIntoEditor, triggerFit]);
+
+  const handleSaveTemplate = async () => {
+    setSaving(true);
+    setNotice('');
+    try {
+      const res = await fetch('/api/workspace/workflows', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: activeTemplateId || undefined,
+          name: templateName.trim() || 'Template sơ đồ 24/7',
+          description: templateDesc,
+          nodes,
+          edges,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const saved = data.template as AgentWorkflowTemplate;
+        setActiveTemplateId(saved.id);
+        setTemplates((prev) => {
+          const exists = prev.some((t) => t.id === saved.id);
+          return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
+        });
+        setNotice(`Đã lưu "${saved.name}"! Sang mục 4 để bật chạy.`);
+        setTimeout(() => setNotice(''), 3000);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateTemplate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newTplName.trim()) return;
+    setCreatingTpl(true);
+    try {
+      const starter =
+        newTplBlueprint === 'empty'
+          ? { nodes: [], edges: [] }
+          : buildBlueprintGraph(newTplBlueprint, connections, agents);
+
+      const res = await fetch('/api/workspace/workflows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newTplName.trim(),
+          description: newTplDesc.trim(),
+          nodes: starter.nodes,
+          edges: starter.edges,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const created = data.template as AgentWorkflowTemplate;
+        setTemplates((prev) => [created, ...prev]);
+        selectTemplateIntoEditor(created);
+        setNewTplName('');
+        setNewTplDesc('');
+        setShowCreateModal(false);
+        setNotice(`Đã tạo template mới "${created.name}"!`);
+        setTimeout(() => setNotice(''), 2500);
+      }
+    } finally {
+      setCreatingTpl(false);
+    }
+  };
+
+  const handleDeleteActiveTemplate = async () => {
+    if (!activeTemplateId) return;
+    if (!window.confirm(`Xóa template "${templateName}" khỏi danh sách?`)) return;
+    const res = await fetch(`/api/workspace/workflows?id=${encodeURIComponent(activeTemplateId)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const remaining = templates.filter((t) => t.id !== activeTemplateId);
+      setTemplates(remaining);
+      if (remaining.length > 0) {
+        selectTemplateIntoEditor(remaining[0]);
+      } else {
+        setActiveTemplateId('');
+        setTemplateName('Template sơ đồ mới');
+        setTemplateDesc('');
+        setNodes([]);
+        setEdges([]);
+      }
+      setNotice('Đã xóa template.');
+      setTimeout(() => setNotice(''), 2000);
+    }
+  };
+
+  const applyBlueprint = (blueprintId: (typeof STARTER_BLUEPRINTS)[number]['id']) => {
+    const graph = buildBlueprintGraph(blueprintId, connections, agents);
+    setNodes(graph.nodes);
+    setEdges(graph.edges);
+    setSelectedEdgeId(null);
+    setConnectingFromId(null);
+    triggerFit();
+  };
+
+  const handleAutoLayout = () => {
+    const laidOut = computeAutoLayout(nodes, edges);
+    setNodes(laidOut);
+    triggerFit();
+  };
+
+  const addNodeToCanvas = (kind: 'platform' | 'agent', refId: string) => {
+    const id = `${kind === 'platform' ? 'plt' : 'ag'}-${refId}`;
+    if (nodes.some((n) => n.id === id)) return;
+    const next = [
+      ...nodes,
+      {
+        id,
+        kind,
+        refId,
+        x: kind === 'platform' ? 40 : 280 + (nodes.length % 3) * 220,
+        y: 60 + Math.floor(nodes.length / 3) * 110,
+      },
+    ];
+    const laidOut = computeAutoLayout(next, edges);
+    setNodes(laidOut);
+    triggerFit();
+  };
+
+  const removeNode = (nodeId: string) => {
+    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    setEdges((prev) => prev.filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId));
+    if (connectingFromId === nodeId) setConnectingFromId(null);
+  };
+
+  const handleConnectTarget = (targetNodeId: string) => {
+    if (!connectingFromId || connectingFromId === targetNodeId) {
+      setConnectingFromId(null);
+      return;
+    }
+    const exists = edges.some(
+      (e) => e.fromNodeId === connectingFromId && e.toNodeId === targetNodeId
+    );
+    if (!exists) {
+      const fromNode = nodes.find((n) => n.id === connectingFromId);
+      const newEdge: WorkflowEdge = {
+        id: `e-${connectingFromId}-to-${targetNodeId}`,
+        fromNodeId: connectingFromId,
+        toNodeId: targetNodeId,
+        trigger: fromNode?.kind === 'platform' ? 'Khi có tin nhắn mới' : 'Khi khách để lại SĐT',
+      };
+      setEdges((prev) => [...prev, newEdge]);
+      setSelectedEdgeId(newEdge.id);
+    }
+    setConnectingFromId(null);
+  };
+
+  const handlePointerMoveViewport = (clientX: number, clientY: number) => {
+    if (draggingNode) {
+      const dx = (clientX - draggingNode.startClientX) / zoom;
+      const dy = (clientY - draggingNode.startClientY) / zoom;
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === draggingNode.nodeId
+            ? { ...n, x: Math.round(draggingNode.origX + dx), y: Math.round(draggingNode.origY + dy) }
+            : n
+        )
+      );
+      return;
+    }
+    if (panning) {
+      setPan({
+        x: Math.round(panning.origPanX + (clientX - panning.startClientX)),
+        y: Math.round(panning.origPanY + (clientY - panning.startClientY)),
+      });
+    }
+  };
+
+  const selectedEdge = edges.find((e) => e.id === selectedEdgeId) || null;
+  const activeTemplateObj = templates.find((t) => t.id === activeTemplateId) || null;
+
+  const filteredPaletteAgents = [
+    ...agents.filter((a) => activeAgentIds.includes(a.id)),
+    ...agents.filter((a) => !activeAgentIds.includes(a.id)),
+  ].filter((a) => {
+    if (paletteOnlyActive && !activeAgentIds.includes(a.id)) return false;
+    const q = paletteQuery.trim().toLowerCase();
+    if (!q) return true;
+    return `${a.id} ${a.title}`.toLowerCase().includes(q);
+  });
+
+  const groupedDepartments = DEPARTMENTS.map((dept) => ({
+    ...dept,
+    items: filteredPaletteAgents.filter((a) => a.department === dept.id),
+  })).filter((g) => g.items.length > 0);
+
+  return (
+    <div className="h-full w-full flex flex-col bg-[#F8FAFC] overflow-hidden">
+      {/* Slim 50px Studio Top Bar with Multi-Template Switcher */}
+      <div className="h-[50px] shrink-0 border-b border-[#E2E8F0] bg-white px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+        {/* Left: Palette toggle + Template Switcher + New Template */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen((v) => !v)}
+            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
+            title={paletteOpen ? 'Ẩn kho khối' : 'Mở kho khối'}
+          >
+            {paletteOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+          </button>
+
+          {/* Template Switcher Dropdown */}
+          <select
+            aria-label="Chọn template sơ đồ"
+            value={activeTemplateId}
+            onChange={(e) => {
+              const found = templates.find((t) => t.id === e.target.value);
+              if (found) selectTemplateIntoEditor(found);
+            }}
+            className="max-w-[190px] rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
+          >
+            {templates.length === 0 ? (
+              <option value="">Bản nháp mới (chưa lưu)</option>
+            ) : (
+              templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.isRunning ? '● ' : ''}
+                  {t.name}
+                </option>
+              ))
+            )}
+          </select>
+
+          {/* Inline Editable Name */}
+          <input
+            type="text"
+            value={templateName}
+            onChange={(e) => setTemplateName(e.target.value)}
+            placeholder="Đặt tên template..."
+            className="hidden lg:block w-44 rounded-md border border-[#E2E8F0] focus:border-[#0284C7] focus:outline-none bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A]"
+          />
+
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] px-2.5 py-1.5 text-[11px] font-semibold text-[#0369A1] cursor-pointer whitespace-nowrap"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span>Tạo mới</span>
+          </button>
+
+          {activeTemplateId && (
+            <button
+              type="button"
+              onClick={handleDeleteActiveTemplate}
+              className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:text-[#DC2626] hover:border-[#FECACA] text-[#64748B] cursor-pointer"
+              title="Xóa template đang chọn"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Right: Quick Blueprints + Layout + Save + Run Page Link */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="hidden xl:flex items-center gap-1 mr-1">
+            <Sparkles className="h-3 w-3 text-[#0284C7]" />
+            {STARTER_BLUEPRINTS.map((bp) => (
+              <button
+                key={bp.id}
+                type="button"
+                onClick={() => applyBlueprint(bp.id)}
+                className="rounded border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0284C7] px-2 py-1 text-[10px] font-semibold text-[#475569] cursor-pointer whitespace-nowrap"
+              >
+                {bp.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAutoLayout}
+            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
+            title="Tự sắp xếp ngay ngắn"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={triggerFit}
+            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
+            title="Thu phóng vừa khung"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSaveTemplate}
+            className="inline-flex items-center gap-1 rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saving ? 'Đang lưu...' : 'Lưu'}
+          </button>
+
+          <Link
+            href="/workspace/van-hanh"
+            className="inline-flex items-center gap-1 rounded-md border border-[#059669] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+            title="Sang mục 4 để chọn và chạy các template"
+          >
+            <Play className="h-3 w-3" />
+            <span className="hidden sm:inline">Chạy (Mục 4)</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Main Full-Height Workspace Area */}
+      <div className="flex-1 flex min-h-0 relative overflow-hidden">
+        {/* Compact Collapsible Left Palette (Wide enough for full readable Vietnamese names) */}
+        {paletteOpen && (
+          <aside className="w-[280px] shrink-0 border-r border-[#E2E8F0] bg-white flex flex-col min-h-0 z-30 absolute md:static inset-y-0 left-0">
+            <div className="p-2.5 border-b border-[#E2E8F0] space-y-2">
+              <div className="grid grid-cols-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPaletteTab('agents')}
+                  className={`py-1 rounded-md font-semibold cursor-pointer ${
+                    paletteTab === 'agents'
+                      ? 'bg-white text-[#0284C7] border border-[#BAE6FD]'
+                      : 'text-[#64748B]'
+                  }`}
+                >
+                  Nhân sự ({agents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaletteTab('platforms')}
+                  className={`py-1 rounded-md font-semibold cursor-pointer ${
+                    paletteTab === 'platforms'
+                      ? 'bg-white text-[#0284C7] border border-[#BAE6FD]'
+                      : 'text-[#64748B]'
+                  }`}
+                >
+                  Kênh ({connections.length})
+                </button>
+              </div>
+
+              {paletteTab === 'agents' && (
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search className="h-3 w-3 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={paletteQuery}
+                      onChange={(e) => setPaletteQuery(e.target.value)}
+                      placeholder="Tìm nhân sự..."
+                      className="w-full rounded-md border border-[#CBD5E1] bg-white pl-7 pr-2 py-1 text-[11px] text-[#0F172A] focus:border-[#0284C7] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPaletteOnlyActive((v) => !v)}
+                    className={`rounded-md border px-2 py-1 text-[10px] font-semibold cursor-pointer shrink-0 ${
+                      paletteOnlyActive
+                        ? 'bg-[#EFF6FF] text-[#0284C7] border-[#BAE6FD]'
+                        : 'bg-white text-[#64748B] border-[#CBD5E1]'
+                    }`}
+                  >
+                    Đang bật
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+              {paletteTab === 'platforms' ? (
+                connections.length === 0 ? (
+                  <div className="p-3 text-center space-y-2">
+                    <p className="text-[11px] text-[#64748B]">Chưa nối nền tảng nào.</p>
+                    <Link
+                      href="/workspace/kenh-ket-noi"
+                      className="inline-block rounded-md bg-[#0284C7] text-white text-[11px] font-semibold px-3 py-1.5"
+                    >
+                      + Kết nối 1-Click
+                    </Link>
+                  </div>
+                ) : (
+                  connections.map((c) => {
+                    const exists = nodes.some((n) => n.id === `plt-${c.platformId}`);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={exists}
+                        onClick={() => addNodeToCanvas('platform', c.platformId)}
+                        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0284C7] disabled:opacity-40 px-2.5 py-2 text-left text-xs cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0 font-semibold text-[#0F172A]">
+                          <PlatformLogo slugOrId={c.platformName || c.platformId} size={24} />
+                          <span className="leading-snug">{c.platformName}</span>
+                        </span>
+                        <Plus className="h-3.5 w-3.5 text-[#0284C7] shrink-0" />
+                      </button>
+                    );
+                  })
+                )
+              ) : groupedDepartments.length === 0 ? (
+                <p className="p-3 text-center text-[11px] text-[#64748B]">
+                  Không tìm thấy vị trí phù hợp.
+                </p>
+              ) : (
+                groupedDepartments.map((group) => {
+                  const isSearching = paletteQuery.trim().length > 0 || paletteOnlyActive;
+                  const isOpen = isSearching || openDeptId === group.id;
+                  return (
+                    <div
+                      key={group.id}
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setOpenDeptId(isOpen ? '' : group.id)}
+                        className="w-full px-2.5 py-2 flex items-center justify-between gap-1 text-left text-[11px] font-bold text-[#334155] hover:bg-[#EFF6FF] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {isOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-[#0284C7] shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8] shrink-0" />
+                          )}
+                          <span className="truncate">{group.shortLabel}</span>
+                        </span>
+                        <span className="font-mono text-[10px] font-semibold text-[#0369A1] bg-white border border-[#E2E8F0] px-1.5 rounded">
+                          {group.items.length}
+                        </span>
+                      </button>
+
+                      {isOpen && (
+                        <div className="p-1.5 pt-0 space-y-1 bg-white border-t border-[#E2E8F0]">
+                          {group.items.map((ag) => {
+                            const exists = nodes.some((n) => n.id === `ag-${ag.id}`);
+                            const enabled = activeAgentIds.includes(ag.id);
+                            return (
+                              <button
+                                key={ag.id}
+                                type="button"
+                                disabled={exists}
+                                onClick={() => addNodeToCanvas('agent', ag.id)}
+                                className={`w-full flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left cursor-pointer disabled:opacity-40 ${
+                                  enabled
+                                    ? 'border-[#BAE6FD] bg-[#EFF6FF] hover:border-[#0284C7]'
+                                    : 'border-[#E2E8F0] bg-white hover:border-[#0284C7]'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <PixelAgentAvatar
+                                    agentId={ag.id}
+                                    active={enabled}
+                                    shirtColor={ag.pixelShirt}
+                                    hairColor={ag.pixelHair}
+                                    size={28}
+                                  />
+                                  <span className="min-w-0">
+                                    <span className="block font-mono text-[10px] font-bold text-[#0369A1]">
+                                      {ag.id}
+                                    </span>
+                                    <span className="block text-[11px] font-medium text-[#0F172A] leading-snug">
+                                      {ag.title}
+                                    </span>
+                                  </span>
+                                </span>
+                                <Plus className="h-3.5 w-3.5 text-[#0284C7] shrink-0" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Full-Bleed Pan & Zoom Viewport */}
+        <div
+          ref={viewportRef}
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('[data-canvas-ui]')) return;
+            setSelectedEdgeId(null);
+            setPanning({
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              origPanX: pan.x,
+              origPanY: pan.y,
+            });
+          }}
+          onPointerMove={(e) => handlePointerMoveViewport(e.clientX, e.clientY)}
+          onPointerUp={() => {
+            setDraggingNode(null);
+            setPanning(null);
+          }}
+          onPointerLeave={() => {
+            setDraggingNode(null);
+            setPanning(null);
+          }}
+          className="flex-1 relative overflow-hidden select-none touch-none bg-[#F8FAFC] cursor-grab active:cursor-grabbing"
+        >
+          {/* Architectural SVG Dot Grid */}
+          <svg className="absolute inset-0 w-full h-full pointer-events-none">
+            <defs>
+              <pattern id="deepsi-studio-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+                <rect x="0" y="0" width="2" height="2" fill="#CBD5E1" />
+              </pattern>
+            </defs>
+            <rect width="100%" height="100%" fill="url(#deepsi-studio-grid)" />
+          </svg>
+
+          {/* Top-Left Running Pill */}
+          {activeTemplateObj && (
+            <div
+              data-canvas-ui
+              className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border bg-white px-3 py-1 text-[11px] font-semibold border-[#E2E8F0] text-[#334155]"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  activeTemplateObj.isRunning ? 'bg-[#059669]' : 'bg-[#94A3B8]'
+                }`}
+              />
+              <span>{activeTemplateObj.isRunning ? 'Đang chạy 24/7' : 'Đang tạm dừng'}</span>
+            </div>
+          )}
+
+          {/* Top-Center Floating Notification / Connecting Prompt */}
+          {(notice || connectingFromId) && (
+            <div
+              data-canvas-ui
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border border-[#0284C7] bg-white px-4 py-1.5 text-xs font-semibold text-[#0369A1]"
+            >
+              {connectingFromId ? (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-[#0284C7]" />
+                  <span>Bấm vào Nhân sự AI đích để nối luồng</span>
+                  <button
+                    type="button"
+                    onClick={() => setConnectingFromId(null)}
+                    className="ml-1 rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] text-[#0369A1] cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
+                  <span>{notice}</span>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Transformed Infinite Plane */}
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: '0 0',
+            }}
+            className="absolute inset-0"
+          >
+            {/* Wires Layer */}
+            <svg className="overflow-visible absolute top-0 left-0 w-1 h-1 pointer-events-none">
+              <defs>
+                <marker
+                  id="deepsi-arrow-v2"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7" />
+                </marker>
+              </defs>
+              {edges.map((edge) => {
+                const from = nodes.find((n) => n.id === edge.fromNodeId);
+                const to = nodes.find((n) => n.id === edge.toNodeId);
+                if (!from || !to) return null;
+
+                const x1 = from.x + NODE_W;
+                const y1 = from.y + NODE_H / 2;
+                const x2 = to.x;
+                const y2 = to.y + NODE_H / 2;
+                const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
+                const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                const isSelected = selectedEdgeId === edge.id;
+
+                return (
+                  <path
+                    key={edge.id}
+                    d={pathD}
+                    fill="none"
+                    stroke={isSelected ? '#0369A1' : '#0284C7'}
+                    strokeWidth={isSelected ? 3 : 2}
+                    markerEnd="url(#deepsi-arrow-v2)"
+                  />
+                );
+              })}
+            </svg>
+
+            {/* Clickable Wire Trigger Pills */}
+            {edges.map((edge) => {
+              const from = nodes.find((n) => n.id === edge.fromNodeId);
+              const to = nodes.find((n) => n.id === edge.toNodeId);
+              if (!from || !to) return null;
+              const midX = (from.x + NODE_W + to.x) / 2;
+              const midY = (from.y + to.y) / 2 + NODE_H / 2;
+              const isSelected = selectedEdgeId === edge.id;
+              return (
+                <button
+                  key={`lbl-${edge.id}`}
+                  data-canvas-ui
+                  type="button"
+                  onClick={() => setSelectedEdgeId(isSelected ? null : edge.id)}
+                  style={{
+                    left: midX,
+                    top: midY,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className={`absolute z-10 max-w-[155px] truncate rounded-full px-2.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#0284C7] text-white border-[#0369A1]'
+                      : 'bg-white text-[#0369A1] border-[#BAE6FD] hover:border-[#0284C7]'
+                  }`}
+                >
+                  {edge.trigger}
+                </button>
+              );
+            })}
+
+            {/* Nodes */}
+            {nodes.map((node) => {
+              const isPlatform = node.kind === 'platform';
+              const conn = isPlatform
+                ? connections.find((c) => c.platformId === node.refId)
+                : undefined;
+              const agent = !isPlatform ? agents.find((a) => a.id === node.refId) : undefined;
+              const isSource = connectingFromId === node.id;
+              const canBeTarget = Boolean(
+                connectingFromId && connectingFromId !== node.id && !isPlatform
+              );
+
+              return (
+                <div
+                  key={node.id}
+                  data-canvas-ui
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    if (canBeTarget) {
+                      handleConnectTarget(node.id);
+                      return;
+                    }
+                    setDraggingNode({
+                      nodeId: node.id,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      origX: node.x,
+                      origY: node.y,
+                    });
+                  }}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: NODE_W,
+                    minHeight: NODE_H,
+                  }}
+                  className={`absolute z-20 rounded-xl border p-2.5 bg-white transition-colors ${
+                    isSource
+                      ? 'border-2 border-[#0284C7] bg-[#EFF6FF]'
+                      : canBeTarget
+                        ? 'border-2 border-[#059669] bg-[#ECFDF5] cursor-pointer'
+                        : isPlatform
+                          ? 'border-[#0284C7] bg-[#EFF6FF] cursor-grab active:cursor-grabbing'
+                          : 'border-[#CBD5E1] hover:border-[#0284C7] cursor-grab active:cursor-grabbing'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isPlatform ? (
+                        <PlatformLogo
+                          slugOrId={conn?.platformName || node.refId}
+                          size={30}
+                        />
+                      ) : (
+                        <PixelAgentAvatar
+                          agentId={node.refId}
+                          active={activeAgentIds.includes(node.refId)}
+                          shirtColor={agent?.pixelShirt}
+                          hairColor={agent?.pixelHair}
+                          size={30}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-mono text-[9px] font-bold text-[#0369A1] leading-none">
+                          {isPlatform ? 'KÊNH KẾT NỐI' : node.refId}
+                        </p>
+                        <p className="text-[11px] font-bold text-[#0F172A] leading-tight line-clamp-2 mt-0.5">
+                          {isPlatform
+                            ? conn?.platformName || node.refId
+                            : agent?.title || node.refId}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeNode(node.id)}
+                      className="p-0.5 text-[#94A3B8] hover:text-[#DC2626] cursor-pointer shrink-0"
+                      title="Gỡ khối"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 pt-1 border-t border-[#E2E8F0] flex items-center justify-between">
+                    {canBeTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => handleConnectTarget(node.id)}
+                        className="w-full rounded bg-[#059669] text-white text-[10px] font-bold py-0.5 cursor-pointer"
+                      >
+                        Bấm để nối vào đây
+                      </button>
+                    ) : (
+                      <>
+                        <span className="text-[9px] text-[#94A3B8]">Kéo thả</span>
+                        <button
+                          type="button"
+                          onClick={() => setConnectingFromId(isSource ? null : node.id)}
+                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                            isSource
+                              ? 'bg-[#0284C7] text-white'
+                              : 'bg-[#EFF6FF] text-[#0369A1] border border-[#BAE6FD]'
+                          }`}
+                        >
+                          <ArrowRight className="h-2.5 w-2.5" />
+                          {isSource ? 'Đang nối' : '+ Nối'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Empty State */}
+          {loaded && nodes.length === 0 && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
+              <p className="text-sm font-semibold text-[#334155]">Template đang trống</p>
+              <p className="text-xs text-[#64748B] mt-1">
+                Bấm thêm Kênh &amp; Nhân sự ở cột trái hoặc chọn một mẫu gợi ý phía trên.
+              </p>
+            </div>
+          )}
+
+          {/* Floating Wire Editor Docked Right At Top-Center Under Toolbar (Easy to reach!) */}
+          {selectedEdge && (
+            <div
+              data-canvas-ui
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-lg rounded-xl border-2 border-[#0284C7] bg-white p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold text-[#0F172A] truncate">
+                  Điều kiện:{' '}
+                  <span className="font-mono text-[#0284C7]">{selectedEdge.fromNodeId}</span> →{' '}
+                  <span className="font-mono text-[#0284C7]">{selectedEdge.toNodeId}</span>
+                </p>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
+                      setSelectedEdgeId(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Xóa dây
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEdgeId(null)}
+                    className="p-0.5 text-[#64748B] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {TRIGGER_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() =>
+                      setEdges((prev) =>
+                        prev.map((e) => (e.id === selectedEdge.id ? { ...e, trigger: preset } : e))
+                      )
+                    }
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium border cursor-pointer ${
+                      selectedEdge.trigger === preset
+                        ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={selectedEdge.trigger}
+                onChange={(e) =>
+                  setEdges((prev) =>
+                    prev.map((ed) =>
+                      ed.id === selectedEdge.id ? { ...ed, trigger: e.target.value } : ed
+                    )
+                  )
+                }
+                placeholder="Nhập điều kiện bàn giao tùy chỉnh..."
+                className="w-full rounded-md border border-[#CBD5E1] px-2.5 py-1 text-xs text-[#0F172A]"
+              />
+            </div>
+          )}
+
+          {/* Floating Bottom-Right Zoom & Overview HUD */}
+          <div
+            data-canvas-ui
+            className="absolute bottom-3 right-3 z-20 hidden sm:flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-mono text-[#475569]"
+          >
+            <span className="px-1.5 text-[#64748B]">
+              {templates.length} template · {nodes.length} khối · {edges.length} luồng
+            </span>
+            <span className="h-3.5 w-px bg-[#E2E8F0]" />
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 100) / 100))}
+              className="p-1 hover:text-[#0284C7] cursor-pointer"
+              title="Thu nhỏ"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="w-9 text-center font-semibold text-[#0F172A]">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(1.3, Math.round((z + 0.1) * 100) / 100))}
+              className="p-1 hover:text-[#0284C7] cursor-pointer"
+              title="Phóng to"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={triggerFit}
+              className="p-1 hover:text-[#0284C7] cursor-pointer"
+              title="Vừa khung"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Create New Template Modal */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4"
+          onClick={() => setShowCreateModal(false)}
+        >
+          <form
+            onSubmit={handleCreateTemplate}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[#CBD5E1] bg-white overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#EFF6FF] flex items-center justify-between">
+              <h3 className="font-serif text-lg font-semibold text-[#0F172A]">
+                Tạo Template sơ đồ mới
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1 rounded-md border border-[#BAE6FD] bg-white text-[#475569] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                  Tên template *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newTplName}
+                  onChange={(e) => setNewTplName(e.target.value)}
+                  placeholder="VD: Kịch bản bán hàng ca đêm / Flash Sale cuối tuần"
+                  className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                  Mô tả ngắn (tuỳ chọn)
+                </label>
+                <input
+                  type="text"
+                  value={newTplDesc}
+                  onChange={(e) => setNewTplDesc(e.target.value)}
+                  placeholder="Áp dụng cho khung giờ 22h-7h hoặc chiến dịch mới..."
+                  className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
+                  Khởi tạo từ mẫu
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewTplBlueprint('empty')}
+                    className={`rounded-lg border p-2.5 text-left text-xs cursor-pointer ${
+                      newTplBlueprint === 'empty'
+                        ? 'border-[#0284C7] bg-[#EFF6FF] font-semibold text-[#0369A1]'
+                        : 'border-[#CBD5E1] bg-white text-[#475569]'
+                    }`}
+                  >
+                    Sơ đồ trống
+                  </button>
+                  {STARTER_BLUEPRINTS.map((bp) => (
+                    <button
+                      key={bp.id}
+                      type="button"
+                      onClick={() => setNewTplBlueprint(bp.id)}
+                      className={`rounded-lg border p-2.5 text-left text-xs cursor-pointer ${
+                        newTplBlueprint === bp.id
+                          ? 'border-[#0284C7] bg-[#EFF6FF] font-semibold text-[#0369A1]'
+                          : 'border-[#CBD5E1] bg-white text-[#475569]'
+                      }`}
+                    >
+                      {bp.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#475569] cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingTpl}
+                  className="rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {creatingTpl ? 'Đang tạo...' : 'Tạo & Mở thiết kế'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

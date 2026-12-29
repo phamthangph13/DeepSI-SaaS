@@ -1,0 +1,357 @@
+import crypto from 'node:crypto';
+
+export type OAuthProviderKey =
+  | 'facebook'
+  | 'instagram'
+  | 'zalo'
+  | 'google-sheets'
+  | 'google-mail'
+  | 'shopee'
+  | 'tiktok-shop'
+  | 'website-widget'
+  | 'generic';
+
+export interface PlatformOAuthDescriptor {
+  provider: OAuthProviderKey;
+  protocolLabel: string;
+  buttonLabel: string;
+  personalFriendly: boolean;
+  accountEligibilityNote: string;
+  scopes: string[];
+  envKeys: string[];
+  configured: boolean;
+  docsNote: string;
+  autoConnectType: 'oauth' | 'widget' | 'quick';
+}
+
+export interface EncryptedTokenBundle {
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+function getEncryptionKey(): Buffer {
+  const seed =
+    process.env.OAUTH_TOKEN_SECRET ||
+    process.env.MONGODB_URI ||
+    'deepsi-saas-dev-token-encryption-key';
+  return crypto.createHash('sha256').update(seed).digest();
+}
+
+export function encryptTokenPayload(payload: Record<string, unknown>): EncryptedTokenBundle {
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plain = JSON.stringify(payload);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('base64url'),
+    tag: tag.toString('base64url'),
+    ciphertext: encrypted.toString('base64url'),
+  };
+}
+
+export function resolveProviderKey(platformSlug: string): OAuthProviderKey {
+  const s = platformSlug.toLowerCase();
+  if (s.includes('facebook') || s.includes('messenger')) return 'facebook';
+  if (s.includes('instagram') || s.includes('ig')) return 'instagram';
+  if (s.includes('zalo')) return 'zalo';
+  if (s.includes('sheet') || s.includes('crm') || s.includes('drive')) return 'google-sheets';
+  if (s.includes('email') || s.includes('gmail') || s.includes('hrm')) return 'google-mail';
+  if (s.includes('shopee')) return 'shopee';
+  if (s.includes('tiktok')) return 'tiktok-shop';
+  if (s.includes('website') || s.includes('livechat') || s.includes('web')) return 'website-widget';
+  return 'generic';
+}
+
+export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthDescriptor {
+  const provider = resolveProviderKey(platformSlug);
+
+  switch (provider) {
+    case 'facebook': {
+      const configured = Boolean(process.env.FACEBOOK_APP_ID && process.env.FACEBOOK_APP_SECRET);
+      return {
+        provider,
+        protocolLabel: 'Meta Login for Business (OAuth 2.0)',
+        buttonLabel: 'Đăng nhập Facebook 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân tạo Fanpage miễn phí (không cần GPKD)',
+        scopes: [
+          'pages_show_list',
+          'pages_messaging',
+          'pages_manage_metadata',
+          'pages_read_engagement',
+          'business_management',
+        ],
+        envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
+        configured,
+        docsNote:
+          'Lấy Page Access Token từ /me/accounts và tự đăng ký Webhook /{page-id}/subscribed_apps (Meta không mở API cho profile cá nhân).',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'instagram': {
+      const configured = Boolean(
+        process.env.INSTAGRAM_APP_ID && process.env.INSTAGRAM_APP_SECRET
+      );
+      return {
+        provider,
+        protocolLabel: 'Instagram Login OAuth 2.0',
+        buttonLabel: 'Đăng nhập Instagram 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân bật miễn phí chế độ Creator (không cần GPKD)',
+        scopes: ['instagram_business_basic', 'instagram_business_manage_messages'],
+        envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
+        configured,
+        docsNote:
+          'Đăng nhập trực tiếp bằng Instagram Creator/Business (không cần Facebook Page hay GPKD).',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'zalo': {
+      const configured = Boolean(process.env.ZALO_APP_ID && process.env.ZALO_APP_SECRET);
+      return {
+        provider,
+        protocolLabel: 'Zalo OA API v4 (OAuth 2.0 + PKCE)',
+        buttonLabel: 'Đăng nhập Zalo OA 1-Click',
+        personalFriendly: false,
+        accountEligibilityNote: 'Yêu cầu Zalo OA đã xác thực (GPKD / Hộ kinh doanh)',
+        scopes: ['oa.message', 'oa.follower', 'oa.info'],
+        envKeys: ['ZALO_APP_ID', 'ZALO_APP_SECRET'],
+        configured,
+        docsNote:
+          'Sinh PKCE code_challenge (SHA-256) chuyển hướng oauth.zaloapp.com/v4/oa/permission và tự làm mới Refresh Token (Zalo không cấp API cho nick cá nhân).',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'google-sheets': {
+      const configured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+      return {
+        provider,
+        protocolLabel: 'Google OAuth 2.0 (Offline Token)',
+        buttonLabel: 'Đăng nhập Google 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Dùng trực tiếp Gmail cá nhân (@gmail.com)',
+        scopes: [
+          'openid',
+          'email',
+          'https://www.googleapis.com/auth/spreadsheets',
+          'https://www.googleapis.com/auth/drive.file',
+        ],
+        envKeys: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
+        configured,
+        docsNote: 'Cấp quyền ghi sổ đơn hàng, khách hàng và công nợ tự động 24/7 vào Google Sheets.',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'google-mail': {
+      const configured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+      return {
+        provider,
+        protocolLabel: 'Google Workspace / Gmail OAuth 2.0',
+        buttonLabel: 'Đăng nhập Gmail 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Dùng trực tiếp Gmail cá nhân hoặc Email công ty',
+        scopes: [
+          'openid',
+          'email',
+          'https://www.googleapis.com/auth/gmail.readonly',
+          'https://www.googleapis.com/auth/gmail.send',
+        ],
+        envKeys: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
+        configured,
+        docsNote: 'Đọc CV ứng viên gửi về email tuyển dụng và tự gửi lịch hẹn phỏng vấn.',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'shopee': {
+      const configured = Boolean(process.env.SHOPEE_PARTNER_ID && process.env.SHOPEE_PARTNER_KEY);
+      return {
+        provider,
+        protocolLabel: 'Shopee Open Platform v2 (HMAC-SHA256)',
+        buttonLabel: 'Đăng nhập Shopee Seller 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân có gian hàng Shopee Seller kết nối được ngay',
+        scopes: ['shop.chat', 'order.read', 'product.inventory'],
+        envKeys: ['SHOPEE_PARTNER_ID', 'SHOPEE_PARTNER_KEY'],
+        configured,
+        docsNote:
+          'Ký HMAC-SHA256 cho /api/v2/shop/auth_partner, nhận shop_id + code và đổi token tại /api/v2/auth/token/get.',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'tiktok-shop': {
+      const configured = Boolean(
+        process.env.TIKTOK_SHOP_SERVICE_ID &&
+          process.env.TIKTOK_SHOP_APP_KEY &&
+          process.env.TIKTOK_SHOP_APP_SECRET
+      );
+      return {
+        provider,
+        protocolLabel: 'TikTok Shop Open API (OAuth 2.0)',
+        buttonLabel: 'Đăng nhập TikTok Shop 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân có tài khoản TikTok Shop Seller dùng được ngay',
+        scopes: ['seller.customer_service', 'seller.order.info', 'seller.product.info'],
+        envKeys: ['TIKTOK_SHOP_SERVICE_ID', 'TIKTOK_SHOP_APP_KEY', 'TIKTOK_SHOP_APP_SECRET'],
+        configured,
+        docsNote:
+          'Chuyển hướng services.tiktokshop.com/open/authorize?service_id=... và đổi auth_code lấy access_token + refresh_token.',
+        autoConnectType: 'oauth',
+      };
+    }
+
+    case 'website-widget':
+      return {
+        provider,
+        protocolLabel: 'Auto Embed Widget (1-Click)',
+        buttonLabel: 'Tạo khung chat Website 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân dùng miễn phí cho Website / Landing Page',
+        scopes: ['widget.chat', 'lead.capture'],
+        envKeys: [],
+        configured: true,
+        docsNote: 'Tự sinh mã nhúng <script> duy nhất cho website — dán 1 dòng trước thẻ </body>.',
+        autoConnectType: 'widget',
+      };
+
+    default:
+      return {
+        provider: 'generic',
+        protocolLabel: 'Webhook / OAuth Connector',
+        buttonLabel: 'Kết nối nhanh 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Hỗ trợ kết nối qua Webhook chuẩn',
+        scopes: ['webhook.events'],
+        envKeys: [],
+        configured: true,
+        docsNote: 'Tự sinh endpoint Webhook & khóa kết nối để đồng bộ dữ liệu hai chiều với DeepSI.',
+        autoConnectType: 'quick',
+      };
+  }
+}
+
+export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  // Zalo OA v4 requires exactly 43-char alphanumeric code_verifier
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.randomBytes(43);
+  let codeVerifier = '';
+  for (let i = 0; i < 43; i++) {
+    codeVerifier += alphabet[bytes[i] % alphabet.length];
+  }
+  const codeChallenge = crypto
+    .createHash('sha256')
+    .update(codeVerifier, 'ascii')
+    .digest('base64url');
+  return { codeVerifier, codeChallenge };
+}
+
+export function buildAuthorizeUrl(input: {
+  provider: OAuthProviderKey;
+  redirectUri: string;
+  state: string;
+  codeChallenge?: string;
+}): string | null {
+  const { provider, redirectUri, state, codeChallenge } = input;
+
+  if (provider === 'facebook') {
+    const appId = process.env.FACEBOOK_APP_ID;
+    if (!appId) return null;
+    const params = new URLSearchParams({
+      client_id: appId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,business_management',
+      state,
+    });
+    return `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`;
+  }
+
+  if (provider === 'instagram') {
+    const igAppId = process.env.INSTAGRAM_APP_ID;
+    if (!igAppId) return null;
+    const params = new URLSearchParams({
+      client_id: igAppId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'instagram_business_basic,instagram_business_manage_messages',
+      state,
+    });
+    return `https://www.instagram.com/oauth/authorize?${params.toString()}`;
+  }
+
+  if (provider === 'zalo') {
+    const appId = process.env.ZALO_APP_ID;
+    if (!appId || !codeChallenge) return null;
+    const params = new URLSearchParams({
+      app_id: appId,
+      redirect_uri: redirectUri,
+      code_challenge: codeChallenge,
+      state,
+    });
+    return `https://oauth.zaloapp.com/v4/oa/permission?${params.toString()}`;
+  }
+
+  if (provider === 'google-sheets' || provider === 'google-mail') {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) return null;
+    const scope =
+      provider === 'google-sheets'
+        ? 'openid email profile https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file'
+        : 'openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send';
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      access_type: 'offline',
+      prompt: 'consent',
+      scope,
+      state,
+    });
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
+  if (provider === 'shopee') {
+    const partnerId = process.env.SHOPEE_PARTNER_ID;
+    const partnerKey = process.env.SHOPEE_PARTNER_KEY;
+    if (!partnerId || !partnerKey) return null;
+    const host =
+      process.env.SHOPEE_API_HOST || 'https://partner.shopeemobile.com';
+    const apiPath = '/api/v2/shop/auth_partner';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const baseString = `${partnerId}${apiPath}${timestamp}`;
+    const sign = crypto.createHmac('sha256', partnerKey).update(baseString).digest('hex');
+    const callbackWithState = `${redirectUri}?state=${encodeURIComponent(state)}`;
+    const params = new URLSearchParams({
+      partner_id: partnerId,
+      timestamp: String(timestamp),
+      sign,
+      redirect: callbackWithState,
+    });
+    return `${host}${apiPath}?${params.toString()}`;
+  }
+
+  if (provider === 'tiktok-shop') {
+    const serviceId = process.env.TIKTOK_SHOP_SERVICE_ID;
+    if (!serviceId) return null;
+    const host = process.env.TIKTOK_SHOP_AUTH_HOST || 'https://services.tiktokshop.com';
+    const params = new URLSearchParams({
+      service_id: serviceId,
+      state,
+    });
+    return `${host}/open/authorize?${params.toString()}`;
+  }
+
+  return null;
+}
+
+export function generateWidgetSnippet(origin: string, connectionId: string): string {
+  return `<script src="${origin}/deepsi-widget.js" data-channel="${connectionId}" async></script>`;
+}

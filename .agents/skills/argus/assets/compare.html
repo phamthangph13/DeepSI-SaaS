@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- shot.js --full captures this page in one tall viewport, so every preview is painted (iframes outside the viewport are not). -->
+<meta name="argus-capture" content="tall">
+<title>Choose a direction</title>
+<style>
+  :root {
+    --bg: #18191b; --panel: #222326; --raised: #2b2d31; --line: #3d4045; --line-strong: #5a5e65;
+    --fg: #ececea; --muted: #a9acb1; --focus: #8ab4ff; --chosen: #7fd1a4;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
+  a { color: var(--focus); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 6px; padding: 8px 14px; min-height: 40px; cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  header { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 12px; }
+  .top { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+  h1 { font-size: 22px; line-height: 1.2; margin: 0; font-weight: 650; }
+  .count { color: var(--muted); }
+  .help { margin: 0; color: var(--muted); max-width: 70ch; }
+  .controls { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button { border: 0; background: transparent; min-height: 36px; }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  .status { margin: 0; min-height: 1.5em; color: var(--chosen); }
+  .fallback { display: none; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .fallback.show { display: flex; }
+  .fallback label { color: var(--muted); }
+  .fallback input { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; padding: 8px 10px; width: min(100%, 640px); }
+  main { padding: 20px 24px 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 20px; padding-bottom: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+  .card.chosen { border-color: var(--chosen); box-shadow: 0 0 0 2px var(--chosen); }
+  .preview { position: relative; flex: none; overflow: hidden; background: #0f1011; border-bottom: 1px solid var(--line); }
+  .preview[aria-busy="true"] { min-height: 120px; }
+  .preview[aria-busy="true"]::after { content: "Loading preview…"; position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--muted); }
+  .preview .screen { position: absolute; top: 0; overflow: hidden; background: #fff; }
+  .preview iframe { border: 0; display: block; transform-origin: 0 0; }
+  .preview .still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--bg); }
+  .preview .missing { position: relative; min-height: 100%; display: grid; align-content: center; gap: 8px; padding: 20px; overflow-wrap: anywhere; background: #2a1f1f; color: var(--fg); }
+  .preview .missing p { margin: 0; max-width: 60ch; }
+  .body { padding: 16px 18px 18px; display: flex; flex: 1; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+  .tagrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 24px; }
+  .letter { font-weight: 650; color: var(--muted); }
+  .tag { font-size: 13px; line-height: 1; padding: 5px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--fg); }
+  .tag.pick { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .card h2 { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
+  .idea { margin: 0; font-size: 16px; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; margin: 0; padding: 0; }
+  .swatches li { display: flex; align-items: center; gap: 6px; font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .chip { width: 28px; height: 28px; border-radius: 6px; border: 1px solid rgba(255,255,255,.25); flex: none; }
+  .meta { margin: 0; color: var(--muted); }
+  .meta strong { color: var(--fg); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding-top: 4px; margin-top: auto; }
+  .choose { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
+  .card.chosen .choose { background: var(--chosen); border-color: var(--chosen); color: #0d1f15; }
+  .card.chosen .choose:disabled { opacity: 1; }
+  .mix { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); cursor: pointer; min-height: 40px; }
+  .mix input { width: 18px; height: 18px; accent-color: var(--fg); }
+  .notice { max-width: 720px; padding: 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); }
+  .notice p { margin: 0 0 8px; } .notice p:last-child { margin: 0; }
+  footer { padding: 8px 24px 32px; color: var(--muted); }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  @media (max-width: 640px) {
+    header, main, footer { padding-inline: 16px; }
+    .controls { margin-left: 0; }
+    button, .seg button, .mix { min-height: 44px; }
+  }
+  @media (prefers-reduced-motion: no-preference) { button, .card { transition: background-color .12s, border-color .12s, box-shadow .12s; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>Choose a direction</h1>
+    <span class="count" id="count"></span>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Preview size">
+        <button type="button" data-view="desktop" aria-pressed="true">Desktop</button>
+        <button type="button" data-view="phone" aria-pressed="false">Phone</button>
+      </div>
+      <button type="button" id="copyMix" disabled>Copy mix</button>
+    </div>
+  </div>
+  <p class="help"></p>
+  <p class="status" id="status" role="status" aria-live="polite"></p>
+  <div class="fallback" id="fallback">
+    <label for="fallbackText">Copy this and paste it in the chat:</label>
+    <input id="fallbackText" type="text" readonly>
+  </div>
+</header>
+<main>
+  <div class="grid" id="grid"></div>
+</main>
+<footer>Want a different set? Ask for a new set, safer or bolder.</footer>
+<script>
+  // This page is copied to .argus/roughs/index.html, beside the roughs a.html, b.html and c.html (never
+  // among the site's own pages, such as work/). Open it as a file, or serve the project root or the
+  // roughs folder itself; a server for the site's own folder cannot reach .argus/. The directions to show. Write them HERE, in the list between the argus:directions markers: that
+  // works when the page is opened as a file (file://), where a browser will not read directions.json.
+  // directions.json beside this page (same shape) is read only when the folder is served over http.
+  // Paths are relative to this file and name the rough's .html file ("a.html"). A folder ("a/", or "a"
+  // with no extension) is opened as its index.html (for "a", then a.html), never as a folder listing;
+  // a file that cannot be loaded shows a message naming the paths tried. kind is "minimal", "picture-led" or "expressive"; tag is "pick" or ""
+  // (an older "wildcard" tag is still shown).
+  //   { "file": "a.html", "kind": "minimal", "name": "The Workshop Manual", "idea": "one sentence a visitor would repeat",
+  //     "palette": ["#0f3d2e", "#f4f1e8", "#d9472b"], "type": "Archivo Black over Source Sans 3",
+  //     "risk": "one line on what could go wrong", "tag": "pick" }
+  // A list written here is used first, which also works when the page is opened as a file.
+  // Without one, the page reads directions.json, then file names in the address (index.html?a.html,b.html),
+  // then this folder's listing from a static server.
+  // Add #phone to the address (index.html#phone) to open in the Phone view, for phone-first apps.
+  // For an app, directions.json, or the list written here, may instead be an object: { "surface": "app", "directions": [ ... ] }.
+  // Then the page opens in the Phone view and speaks of each direction's main screen.
+  const directions = /* argus:directions */ [
+  ] /* /argus:directions */;
+
+  const VIEWS = { desktop: { w: 1440, h: 900 }, phone: { w: 390, h: 844 } };
+  const TAGS = { wildcard: "Wildcard", pick: "Argus's pick" };
+  // A direction with "image" instead of "file" is a generated sketch of its first screen, shown as a picture.
+  const grid = document.getElementById("grid");
+  const statusLine = document.getElementById("status");
+  const fallback = document.getElementById("fallback");
+  const fallbackText = document.getElementById("fallbackText");
+  const copyMix = document.getElementById("copyMix");
+  const connected = !!document.querySelector('meta[name="argus-chooser"][content="connected"]');
+  const chooseText = connected ? "Choose this" : "Copy choice";
+  let locked = false;
+  let view = location.hash === "#phone" ? "phone" : "desktop";
+  let items = [];
+  function describeChoice(app) {
+    const what = app ? "its main screen." : "its first screen, or for a tool or app its main working screen.";
+    document.querySelector("header .help").textContent = "Each card is a rough of one direction: " + what +
+      (connected ? ' “Choose this” sends your pick to the waiting agent. To combine two, tick Mix on both and send the mix.'
+        : " Copy your choice or mix, then paste it in chat. This page is not connected to an agent.");
+  }
+  describeChoice(false);
+
+  // A folder address opened from a file (or a plain static server) shows a directory listing, not the
+  // rough: a path ending in "/" or with no file extension is tried as its index.html (and "a" as a.html).
+  function candidates(file) {
+    const clean = file.split(/[?#]/)[0];
+    if (/\/$/.test(clean)) return [clean + "index.html"];
+    const last = clean.split("/").pop() || "";
+    if (!/\.[a-z0-9]+$/i.test(last)) return [clean + "/index.html", clean + ".html"];
+    return [file];
+  }
+  const LISTING = /^\s*(index of|directory listing for)\b/i;
+  const probing = new Set();
+  // Under file:// nothing can be fetched, so the file is loaded as a script only to learn whether it
+  // exists: an HTML file never parses as script, so nothing in it runs, and the parse error is hushed.
+  window.addEventListener("error", function (e) { if (probing.has(e.filename)) e.preventDefault(); }, true);
+  function exists(url) {
+    if (location.protocol === "file:") {
+      return new Promise(function (resolve) {
+        const abs = new URL(url, location.href).href;
+        const s = document.createElement("script");
+        probing.add(abs);
+        s.onload = function () { s.remove(); resolve(true); };
+        s.onerror = function () { s.remove(); probing.delete(abs); resolve(false); };
+        s.src = abs;
+        document.head.appendChild(s);
+      });
+    }
+    return fetch(url, { cache: "no-store", signal: AbortSignal.timeout(5000) }).then(function (res) {
+      if (!res.ok) return false;
+      return res.text().then(function (t) {
+        const m = /<title[^>]*>([^<]*)<\/title>/i.exec(t);
+        return !!t.trim() && !(m && LISTING.test(m[1])) && !t.includes('id="copyMix"');
+      });
+    }).catch(function () { return false; });
+  }
+  function firstThatLoads(list) {
+    return list.reduce(function (found, url) {
+      return found.then(function (hit) { return hit || exists(url).then(function (ok) { return ok ? url : null; }); });
+    }, Promise.resolve(null));
+  }
+  function missing(box, tried, retry) {
+    box.setAttribute("aria-busy", "false");
+    const screen = box.querySelector(".screen");
+    if (screen) screen.hidden = true;
+    if (box.querySelector(".missing")) return;
+    const note = el("div", "missing");
+    const message = el("p", null, "This rough could not be loaded. Tried: " + tried.join(", "));
+    message.setAttribute("role", "alert");
+    note.appendChild(message);
+    const again = el("button", null, "Retry preview");
+    again.type = "button";
+    again.addEventListener("click", function () {
+      note.remove();
+      if (screen) screen.hidden = false;
+      retry();
+    });
+    note.appendChild(again);
+    box.style.height = "auto";
+    box.appendChild(note);
+  }
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function letter(i) { return String.fromCharCode(65 + i); }
+  function label(i) { return "direction " + letter(i) + (items[i].name ? ', "' + items[i].name + '"' : ""); }
+
+  function normalise(list) {
+    return list.filter(function (d) { return d && ((typeof d.file === "string" && d.file.trim()) || (typeof d.image === "string" && d.image.trim())); }).map(function (d) {
+      const image = typeof d.image === "string" ? d.image.trim() : "";
+      const file = typeof d.file === "string" && d.file.trim() ? d.file.trim() : image;
+      return {
+        file: file,
+        image: image,
+        previews: d.previews || {},
+        remembered: typeof d.remembered === "string" ? d.remembered : "",
+        name: typeof d.name === "string" && d.name.trim() ? d.name.trim() : file,
+        idea: typeof d.idea === "string" ? d.idea : "",
+        palette: Array.isArray(d.palette) ? d.palette.filter(function (c) { return typeof c === "string" && CSS.supports("color", c); }) : [],
+        type: typeof d.type === "string" ? d.type : "",
+        risk: typeof d.risk === "string" ? d.risk : "",
+        kind: typeof d.kind === "string" ? d.kind.trim() : "",
+        tags: typeof d.tag === "string" ? d.tag.split(/\s+/).filter(function (t) { return t === "wildcard" || t === "pick"; }) : []
+      };
+    });
+  }
+  function fromFiles(names) { return names.map(function (f) { return { file: f, name: f }; }); }
+
+  function fromJson() {
+    return fetch("directions.json", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error("status " + res.status);
+      return res.json();
+    }).then(function (data) {
+      if (data && !Array.isArray(data) && typeof data === "object" && Array.isArray(data.directions)) {
+        if (data.surface === "app") useAppSurface();
+        return data.directions;
+      }
+      if (!Array.isArray(data)) throw new Error("not a list");
+      return data;
+    });
+  }
+  // "surface": "app" in directions.json: phone view unless the address asks for another, and app wording.
+  function useAppSurface() {
+    if (location.hash !== "#desktop") {
+      view = "phone";
+      document.querySelectorAll("button[data-view]").forEach(function (o) { o.setAttribute("aria-pressed", String(o.dataset.view === view)); });
+    }
+    describeChoice(true);
+  }
+  function fromAddress() {
+    return decodeURIComponent(location.search.slice(1)).split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+  function discover() {
+    return fetch("./", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error("status " + res.status);
+      return res.text();
+    }).then(function (html) {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const folder = new URL("./", location.href);
+      const names = new Set();
+      doc.querySelectorAll("a[href]").forEach(function (a) {
+        let u;
+        try { u = new URL(a.getAttribute("href"), folder); } catch (e) { return; }
+        if (u.origin !== folder.origin || u.pathname.indexOf(folder.pathname) !== 0) return;
+        const name = decodeURIComponent(u.pathname.slice(folder.pathname.length));
+        if (!name || name.indexOf("/") !== -1) return;
+        if (!/\.html?$/i.test(name) || /^(index|compare)\.html?$/i.test(name)) return;
+        names.add(name);
+      });
+      return Array.from(names).sort();
+    });
+  }
+
+  function say(text, sentence, copied) {
+    statusLine.textContent = text;
+    if (copied) {
+      fallback.classList.remove("show");
+    } else {
+      fallbackText.value = sentence;
+      fallback.classList.add("show");
+      fallbackText.focus();
+      fallbackText.select();
+    }
+  }
+  function copy(sentence, okText) {
+    function failed() { say("Could not copy automatically. The sentence is selected below; copy it, or just say the name in the chat.", sentence, false); }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(sentence).then(function () { say(okText, sentence, true); }, function () {
+        if (legacyCopy(sentence)) say(okText, sentence, true); else failed();
+      });
+    } else if (legacyCopy(sentence)) {
+      say(okText, sentence, true);
+    } else {
+      failed();
+    }
+  }
+  function legacyCopy(text) {
+    const t = document.createElement("textarea");
+    t.value = text; t.setAttribute("readonly", ""); t.style.position = "fixed"; t.style.opacity = "0";
+    document.body.appendChild(t); t.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(t);
+    return ok;
+  }
+
+  function fit(card) {
+    const box = card.querySelector(".preview");
+    const screen = box.querySelector(".screen");
+    if (!screen || screen.hidden) return;
+    screen.querySelectorAll(".still").forEach(function (img) { img.hidden = img.dataset.view !== view; });
+    const frame = screen.querySelector("iframe");
+    const v = VIEWS[view];
+    const avail = box.clientWidth;
+    if (!avail) return;
+    const scale = view === "phone" ? Math.min(1, (avail - 32) / v.w) : avail / v.w;
+    const w = Math.round(v.w * scale), h = Math.round(v.h * scale);
+    const pad = view === "phone" ? 16 : 0;
+    frame.style.width = v.w + "px";
+    frame.style.height = v.h + "px";
+    frame.style.transform = "scale(" + scale + ")";
+    screen.style.width = w + "px";
+    screen.style.height = h + "px";
+    screen.style.top = pad + "px";
+    screen.style.left = Math.round((avail - w) / 2) + "px";
+    screen.style.borderRadius = view === "phone" ? "12px" : "0";
+    box.style.height = (h + pad * 2) + "px";
+  }
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(function (entries) {
+    entries.forEach(function (e) { fit(e.target.closest(".card")); });
+  }) : null;
+
+  function mixed() { return Array.from(grid.querySelectorAll(".mix input:checked")).map(function (c) { return Number(c.dataset.i); }); }
+  function updateMix() {
+    const picked = mixed();
+    copyMix.disabled = locked || picked.length !== 2;
+    grid.querySelectorAll(".card").forEach(function (card) {
+      const tick = card.querySelector(".mix input");
+      const unavailable = locked || card.dataset.ready !== "true";
+      tick.disabled = unavailable || (picked.length >= 2 && !tick.checked);
+      card.querySelectorAll(".actions button").forEach(function (button) { button.disabled = unavailable; });
+    });
+    copyMix.textContent = (connected ? "Send mix" : "Copy mix") + (picked.length === 2 ? " of " + letter(picked[0]) + " and " + letter(picked[1]) : "");
+  }
+
+  async function submit(picks) {
+    if (locked) return;
+    const pick = picks.map(letter).join("+");
+    const sentence = "Argus choice: " + pick;
+    if (!connected) return copy(sentence, "Copied. Paste it in chat to continue.");
+    locked = true;
+    fallback.classList.remove("show");
+    updateMix();
+    statusLine.textContent = "Sending " + pick + "…";
+    try {
+      const response = await fetch("pick/" + pick, { method: "POST", signal: AbortSignal.timeout(5000) });
+      if (!response.ok || await response.text() !== pick) throw new Error();
+      picks.forEach(function (i) {
+        const card = grid.children[i];
+        card.classList.add("chosen");
+        const button = card.querySelector(".choose");
+        button.setAttribute("aria-pressed", "true");
+        button.textContent = "Sent";
+      });
+      statusLine.textContent = "Sent " + (picks.length === 1 ? label(picks[0]) : "mix " + pick) + " to the waiting agent. Return to chat.";
+    } catch {
+      locked = false;
+      updateMix();
+      say("Could not confirm delivery. Retry or paste the selection in chat.", sentence, false);
+    }
+  }
+
+  function render() {
+    grid.innerHTML = "";
+    document.getElementById("count").textContent = items.length + (items.length === 1 ? " direction" : " directions");
+    items.forEach(function (d, i) {
+      const card = el("article", "card");
+      card.setAttribute("aria-labelledby", "name-" + i);
+
+      const box = el("div", "preview");
+      const screen = el("div", "screen");
+      const frame = document.createElement("iframe");
+      // Eager: every preview loads at once, never only when scrolled to.
+      frame.loading = "eager";
+      const tried = candidates(d.file);
+      frame.title = "Preview of direction " + letter(i) + ": " + d.name;
+      frame.setAttribute("tabindex", "-1");
+      screen.appendChild(frame);
+      box.appendChild(screen);
+      card.appendChild(box);
+
+      const body = el("div", "body");
+      const tagrow = el("div", "tagrow");
+      tagrow.appendChild(el("span", "letter", letter(i)));
+      if (d.kind) tagrow.appendChild(el("span", "tag kind", d.kind));
+      d.tags.forEach(function (t) { tagrow.appendChild(el("span", "tag " + t, TAGS[t])); });
+      body.appendChild(tagrow);
+      const h = el("h2", null, d.name);
+      h.id = "name-" + i;
+      body.appendChild(h);
+      if (d.image) tagrow.appendChild(el("span", "tag", "Sketch"));
+      if (d.idea) body.appendChild(el("p", "idea", d.idea));
+      if (d.remembered) {
+        const p = el("p", "meta");
+        p.appendChild(el("strong", null, "Remembered for "));
+        p.appendChild(document.createTextNode(d.remembered));
+        body.appendChild(p);
+      }
+      if (d.palette.length) {
+        const ul = el("ul", "swatches");
+        ul.setAttribute("aria-label", "Palette");
+        d.palette.forEach(function (c) {
+          const li = el("li");
+          const chip = el("span", "chip");
+          chip.style.background = c;
+          chip.setAttribute("aria-hidden", "true");
+          li.appendChild(chip);
+          li.appendChild(el("span", null, c));
+          ul.appendChild(li);
+        });
+        body.appendChild(ul);
+      }
+      if (d.type) {
+        const p = el("p", "meta");
+        p.appendChild(el("strong", null, "Type "));
+        p.appendChild(document.createTextNode(d.type));
+        body.appendChild(p);
+      }
+      if (d.risk) {
+        const p = el("p", "meta");
+        p.appendChild(el("strong", null, "Risk "));
+        p.appendChild(document.createTextNode(d.risk));
+        body.appendChild(p);
+      }
+
+      const actions = el("div", "actions");
+      const choose = el("button", "choose", chooseText);
+      choose.type = "button";
+      choose.setAttribute("aria-pressed", "false");
+      choose.setAttribute("aria-describedby", "name-" + i);
+      choose.addEventListener("click", function () { submit([i]); });
+      actions.appendChild(choose);
+      const mix = el("label", "mix");
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.dataset.i = String(i);
+      tick.addEventListener("change", updateMix);
+      mix.appendChild(tick);
+      mix.appendChild(document.createTextNode("Mix"));
+      mix.appendChild(el("span", "sr", " direction " + letter(i)));
+      actions.appendChild(mix);
+      body.appendChild(actions);
+      card.appendChild(body);
+
+      grid.appendChild(card);
+      fit(card);
+      if (observer) observer.observe(box);
+      function loading() {
+        card.dataset.ready = "false";
+        box.setAttribute("aria-busy", "true");
+        tick.checked = false;
+        updateMix();
+      }
+      function ready() {
+        box.setAttribute("aria-busy", "false");
+        card.dataset.ready = "true";
+        updateMix();
+      }
+      if (d.image) {
+        const img = new Image();
+        img.alt = "Sketch of direction " + letter(i) + ": " + d.name;
+        img.style.cssText = "display:block;width:100%;height:auto";
+        function loadSketch() {
+          loading();
+          img.src = d.image;
+        }
+        img.onload = ready;
+        img.onerror = function () { missing(box, [d.image], loadSketch); };
+        if (observer) observer.unobserve(box);
+        box.innerHTML = "";
+        box.style.height = "auto";
+        box.appendChild(img);
+        loadSketch();
+        return;
+      }
+      if (connected) frame.setAttribute("sandbox", "allow-scripts");
+      async function loadFrame() {
+        loading();
+        fit(card);
+        let url = await firstThatLoads(tried);
+        if (!url && location.protocol !== "file:") {
+          await new Promise(function (resolve) { setTimeout(resolve, 400); });
+          url = await firstThatLoads(tried);
+        }
+        function failed() {
+          frame.onload = null;
+          missing(box, tried, loadFrame);
+        }
+        if (!url) return failed();
+        const timer = setTimeout(failed, 12000);
+        frame.onload = function () {
+          clearTimeout(timer);
+          let doc = null;
+          try { doc = frame.contentDocument; } catch (e) { doc = null; }
+          if (doc && LISTING.test(doc.title || "")) return failed();
+          ready();
+        };
+        frame.src = url;
+      }
+      if (!d.previews.desktop || !d.previews.phone) return loadFrame();
+      loading();
+      const live = el("button", null, "Live preview");
+      live.type = "button";
+      live.setAttribute("aria-describedby", "name-" + i);
+      actions.appendChild(live);
+      function showLive() {
+        if (!live.isConnected) return;
+        live.remove();
+        screen.querySelectorAll(".still").forEach(function (img) { img.remove(); });
+        loadFrame();
+      }
+      live.addEventListener("click", showLive);
+      let loaded = 0;
+      ["desktop", "phone"].forEach(function (mode) {
+        const img = el("img", "still");
+        img.dataset.view = mode;
+        img.hidden = mode !== view;
+        img.alt = frame.title + " (" + mode + ")";
+        img.onload = function () { if (live.isConnected && ++loaded === 2) ready(); };
+        img.onerror = showLive;
+        screen.appendChild(img);
+        img.src = d.previews[mode];
+      });
+    });
+    updateMix();
+  }
+
+  copyMix.addEventListener("click", function () {
+    const p = mixed();
+    if (p.length === 2) submit(p);
+  });
+
+  document.querySelectorAll("button[data-view]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      view = b.dataset.view;
+      document.querySelectorAll("button[data-view]").forEach(function (o) { o.setAttribute("aria-pressed", String(o === b)); });
+      grid.querySelectorAll(".card").forEach(fit);
+    });
+  });
+  document.querySelectorAll("button[data-view]").forEach(function (o) { o.setAttribute("aria-pressed", String(o.dataset.view === view)); });
+  if (!observer) window.addEventListener("resize", function () { grid.querySelectorAll(".card").forEach(fit); });
+
+  function showHelp(reason) {
+    grid.innerHTML = "";
+    document.getElementById("count").textContent = "";
+    const box = el("div", "notice");
+    const p1 = el("p");
+    p1.appendChild(el("strong", null, "No directions to show. "));
+    p1.appendChild(document.createTextNode(reason));
+    const p2 = el("p");
+    p2.innerHTML = "Fill the <code>directions</code> list near the top of this page's script, or put <code>directions.json</code> beside it, " +
+      "or put file names after a question mark in the address, for example <code>index.html?a.html,b.html,c.html</code>. " +
+      "Serve this folder over http (any static server) for the last two.";
+    box.appendChild(p1);
+    box.appendChild(p2);
+    if (location.protocol === "file:") {
+      box.appendChild(el("p", null, "This page was opened as a file, so it cannot read directions.json or the folder: write the list into the page itself, between the argus:directions markers in its script."));
+    }
+    grid.appendChild(box);
+  }
+  function show(list) {
+    items = normalise(list);
+    if (!items.length) return showHelp("The list was empty.");
+    render();
+  }
+
+  // The list written here: a plain list, or the app's object form.
+  const inline = Array.isArray(directions) ? directions
+    : directions && typeof directions === "object" && Array.isArray(directions.directions) ? directions.directions : [];
+  if (inline.length) {
+    if (!Array.isArray(directions) && directions.surface === "app") useAppSurface();
+    show(inline);
+  } else {
+    grid.textContent = "Looking for directions...";
+    fromJson().then(show).catch(function () {
+      const names = fromAddress();
+      if (names.length) return show(fromFiles(names));
+      return discover().then(function (found) {
+        if (!found.length) return showHelp("No .html files were found in this folder's listing.");
+        show(fromFiles(found));
+      });
+    }).catch(function () {
+      showHelp("No list was found, and this folder's file list could not be read.");
+    });
+  }
+</script>
+</body>
+</html>

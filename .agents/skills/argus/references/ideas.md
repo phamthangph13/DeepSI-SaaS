@@ -1,0 +1,64 @@
+# Stage 2: the kit and the ideas
+
+**If `.argus/run.md` exists, read it first**, and again after any compaction.
+
+Produces: the kit and tone, the survivors with their kinds and fingerprints, the picture decision and the photo batch, written to `run.md`.
+
+## The rules, most important first
+
+- **Write the kit before listing a single idea.** Pages that feel as if they understand the business show what the customer handles, does or gets, not a mood or a metaphor from nearby; ideas listed first come from habit.
+- **The kit**: objects handled, instruments and documents, gestures, markings, phrases people really say there. A few specific items are enough for Standard.
+- **An idea says what leads the first screen and why it convinces this visitor**: "the finished kitchen, photographed large, with the price per metre beside the action". What leads answers the visitor's question fastest: the product or result shown clearly, the person they will meet, the price, the proof. A mechanism the visitor sees happen suits the expressive direction; the others need none.
+
+## Where the ideas come from
+
+Ideas listed from the trade alone come out the same on every run, and ideas invented for novelty look like nothing people choose. So once the kit is written, the deal (`directions.md`, "Dealing") gives each direction a **concept drawn at random from looks that real, admired sites are built on**: what the whole site is built around, and what a visitor would remember it for (`deal.js show <id>` names sites built that way).
+
+- **Write each idea as concept times kit.** Name what of this business fills it: which room is the full-screen picture, which colour the sections take, which motif returns. The named sites show the manner only; nothing of theirs is copied.
+- **A concept is committed to or redrawn, never softened**, because one at a third of its strength is decoration and the page is forgettable again. One the kit cannot carry honestly, or that would get between this visitor and what they came for, is dealt again (`deal.js directions --n 1 --seed <new>` with the same flags).
+- **One of your own is allowed.** When the brief hands you an idea no concept has, it replaces one dealt direction; say so on the choosing page.
+
+## The cut
+
+- Cross out anything under "Tried" in `DESIGN.md`, and what the owner's answers rule out.
+- Cross out a candidate a stranger would not understand in five seconds, or one whose cleverness hides what the business sells.
+- Without the logo, could you tell what kind of business this is from the first screen? Rework or drop one that fails.
+- Two survivors whose fingerprints share their first two lines are one idea in different clothes: replace one.
+
+## One idea, one or two moments
+
+The pages owners like have **one idea that runs through them** ("the sea picks the route"), seen in **a signature that returns** (the concept's "remembered for") and carried by **one or two moments**: a visual made for this business, an interaction, a strong photograph or a drawing. Every other section is well set and serves its content: a ruled list, a clear price table, a calm FAQ are right answers. Pages that give every section its own costume from the trade lose the product among the props. Plain is not pale or empty: a section's room is earned by the strong thing in it.
+
+For software, the product shown clearly and working is the moment; props from the trade are rarely right.
+
+## The fingerprint
+
+Each survivor gets four short lines, written to `run.md`:
+
+```
+Leads with:   what the first screen is built around, naming its kit item
+Order:        the sections, in sequence
+Headings:     where they sit and how big (left rail, above, inline, oversized, none)
+Rhythm:       how density changes down the page (for example: loud, dense, quiet, dense, loud)
+```
+
+If it reads "hero, three features, alternating blocks, pricing, call to action", choose again: that structure should be chosen, never arrived at. Others to bend: the product is the page, one claim, the catalogue, the sequence, the comparison, the index, the configurator, the letter, the evidence, the place.
+
+## The habit check
+
+Some forms turn up by habit: the split header, a full-screen picture, stacking cards, a count-up stat row, a marquee, a card grid of three. Use them when the content has that shape (`heroes.md`, H11); leave sticky steps and scroll timelines for an explicit request. Apply `faults.md`, "The subtraction pass".
+
+For each main section write the content's shape (a sequence? a comparison? one object? a place?) and pick the plainest form that fits: a sequence as numbered steps, a comparison as a table, a list as a list. The cure for habit is choosing by shape, not dressing the section in a metaphor.
+
+## The three kinds
+
+Standard picks the best fit; Studio usually shows one of each: **minimal** (a few elements, one leads), **picture-led** (photographs or the product carry the page) and **expressive** (a bolder idea, interaction or committed colour, still clear in five seconds). None means a pale page by default.
+
+## Pictures, decided once
+
+Decide the kind of picture for the whole set before dealing, and if it is photographs and none were supplied, run the one photo batch now; all the roughs share it.
+
+## What to read
+
+- **In part**: `pictures.md`, "The kind of picture", "The ladder" and "Finding photographs".
+- **Query**: `deal.js directions` (flags in `directions.md`, "Dealing"); `deal.js list concepts` to look further.

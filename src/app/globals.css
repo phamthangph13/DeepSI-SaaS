@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+:root {
+  --bg-page: #ffffff;
+  --bg-surface: #f8fafc;
+  --bg-tint: #eff6ff;
+  --bg-tint-strong: #e0f2fe;
+  --border-hairline: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --brand-primary: #0369a1;
+  --brand-primary-hover: #075985;
+  --brand-sky: #0ea5e9;
+  --brand-sky-soft: #38bdf8;
+  --status-available: #059669;
+  --status-expanding: #0284c7;
+  --status-request: #475569;
+}
+
+@theme inline {
+  --color-background: var(--bg-page);
+  --color-foreground: var(--text-primary);
+  --color-surface: var(--bg-surface);
+  --color-tint: var(--bg-tint);
+  --color-tint-strong: var(--bg-tint-strong);
+  --color-hairline: var(--border-hairline);
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-primary-hover);
+  --color-sky: var(--brand-sky);
+  --font-sans: var(--font-be-vietnam), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-source-serif), Georgia, Cambria, serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom thin scrollbar for horizontal department tabs */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

@@ -1,0 +1,32 @@
+# Finish: the last pass
+
+**If `.argus/run.md` exists, read it first**, and again after any compaction.
+
+Use the round's captures for the work in scope. In Standard finish within the review; in Studio work through the whole list. Skip motion checks for effects that aren't there. Items marked **(checker)** have prompts in `shot.js --check`; say what you saw, not what you meant. Remove defaults using `faults.md`, "The subtraction pass".
+
+1. **Nothing left over (checker).** No lorem, TODO, `[placeholder]`, `example.com`, sample names, alt text like "image", or `#` links on real-looking things.
+   - `placeholder-text`, `leftover-text`, `stock-names`, `dead-link`, `img-alt`.
+2. **A name and a face (checker).** A real `<title>`, a meta description, a favicon in the brand's colours, a social card (`og:image`, `og:title`).
+   - `page-basics`; open and look at the icon and card picture.
+3. **Every state exists, in the palette.** Hover, focus-visible, pressed, disabled, empty, loading, error, success; no browser defaults or colours outside the tokens.
+   - Check: `--hover`, `--tap`, `--type` with an invalid then a valid value; Tab through at 1440.
+4. **Designed edges.** The open menu at 390 (with no menu, the header itself: every link on one row, each tappable), the footer and the 404 belong with the hero. The footer closes the story (sign-off, the action again, useful links), not a link dump.
+   - Check: `--tap` any menu at 390, `--full`, and capture the not-found page.
+5. **Real typographic characters (checker).** Curly quotes and apostrophes, en dashes in ranges, real `×` and `…`, a non-breaking space between number and unit; `tabular-nums` on counters, prices, times and table columns.
+   - `straight-quotes`, `price-figures`, `table-numbers`; apostrophes, units and counters by eye.
+6. **Lines end well (checker).** `text-wrap: balance` on headings, `pretty` on body; no heading ends on one short word or breaks a hyphen.
+   - `heading-widow`; look at each heading at 390.
+7. **Optical alignment.** Large type is pulled in by its side bearing (about −0.03 to −0.06 em) so its stem aligns with the text below. Icons sit centred on the cap height of their label. An opening quote in a pull quote hangs outside the column.
+   - Check: zoom the 1440 capture on each left edge and every icon-and-label pair.
+8. **One motion vocabulary (checker, partly).** Two curves at most, one to arrive and one to move, as tokens (`motion.md`, M14); exits shorter than entrances; in a sequence the next step starts before the last ends.
+   - `bare-easing`; overlap is read from the `--arrival` and `--scenes` contact sheets and the `--motion-metrics` flags.
+9. **Motion has an origin** (`motion.md`, M18).
+   - Check: `--hover` and `--tap` with `--frames 6 --every 60`; look where each first frame starts.
+10. **One stroke weight, one radius family (checker).** Icons, rules, borders and drawings share one stroke width and line cap; radii from one small scale.
+    - `radius-sprawl`, `border-sprawl`; icon strokes by eye.
+11. **Words in the page's voice.** Button labels say what happens; errors say what to do. The empty state, the 404, the loader text and the footer sign-off sound like the writer of the headline.
+    - Check: read them aloud in a visitor's order.
+12. **The first and last screens belong together.** The footer answers the hero: the same type and accent, ideally the same idea brought to a close.
+    - Check: the first capture beside the last `--full` slice.
+
+Record what changed in `.argus/run.md`, under "Finish".
