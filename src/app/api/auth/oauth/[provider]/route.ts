@@ -1,15 +1,8 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { getAppOrigin } from '@/lib/platformOAuthCallback';
 
 const OAUTH_STATE_COOKIE = 'deepsi_oauth_state';
-
-function getAppOrigin(request: Request): string {
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
-  }
-  const url = new URL(request.url);
-  return url.origin;
-}
 
 export async function GET(
   request: Request,
@@ -58,7 +51,7 @@ export async function GET(
       scope: 'email,public_profile',
       state,
     });
-    authUrl = `https://www.facebook.com/v20.0/dialog/oauth?${params.toString()}`;
+    authUrl = `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`;
   }
 
   const res = NextResponse.redirect(authUrl);

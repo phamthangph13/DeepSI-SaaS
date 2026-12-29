@@ -12,10 +12,23 @@ import {
 export const PLATFORM_OAUTH_COOKIE = 'deepsi_platform_oauth';
 
 export function getAppOrigin(request: Request): string {
+  const forwardedHost = request.headers.get('x-forwarded-host');
+  const forwardedProto = request.headers.get('x-forwarded-proto') || 'https';
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`.replace(/\/$/, '');
+  }
+  try {
+    const reqOrigin = new URL(request.url).origin;
+    if (reqOrigin && reqOrigin !== 'null') {
+      return reqOrigin.replace(/\/$/, '');
+    }
+  } catch {
+    // Fallback below
+  }
   if (process.env.NEXT_PUBLIC_APP_URL) {
     return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
   }
-  return new URL(request.url).origin;
+  return 'http://localhost:3000';
 }
 
 export function getPlatformRedirectUri(origin: string, provider: OAuthProviderKey): string {
@@ -48,6 +61,11 @@ export async function hasMatchingPlatformOAuthState(returnedState: string): Prom
   }
 }
 
+export async function hasPendingPlatformOAuthCookie(): Promise<boolean> {
+  const cookieStore = await cookies();
+  return Boolean(cookieStore.get(PLATFORM_OAUTH_COOKIE)?.value);
+}
+
 export async function handlePlatformOAuthCallback(request: Request): Promise<NextResponse> {
   const origin = getAppOrigin(request);
   const auth = await requireApiAuth();
@@ -60,6 +78,8 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
   const state = reqUrl.searchParams.get('state') || '';
   const shopId = reqUrl.searchParams.get('shop_id') || '';
   const oauthError = reqUrl.searchParams.get('error');
+  const oauthErrorDesc =
+    reqUrl.searchParams.get('error_description') || reqUrl.searchParams.get('error_message') || '';
 
   const cookieStore = await cookies();
   const rawStateCookie = cookieStore.get(PLATFORM_OAUTH_COOKIE)?.value;
@@ -72,7 +92,9 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
     return res;
   };
 
-  if (oauthError) return failRedirect(oauthError);
+  if (oauthError) {
+    return failRedirect(oauthErrorDesc ? `${oauthError}: ${oauthErrorDesc}` : oauthError);
+  }
   if (!code || !rawStateCookie) return failRedirect('missing_code_or_state');
 
   let saved: {
@@ -118,7 +140,8 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
       const tokenRes = await fetch(tokenUrl.toString());
       const tokenJson = await tokenRes.json();
       if (!tokenRes.ok || !tokenJson.access_token) {
-        return failRedirect('facebook_token_exchange_failed');
+        const fbErr = tokenJson?.error?.message || 'facebook_token_exchange_failed';
+        return failRedirect(fbErr);
       }
 
       const pagesRes = await fetch(

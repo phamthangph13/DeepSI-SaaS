@@ -9,14 +9,7 @@ import {
   upsertClientConnection,
 } from '@/lib/cmsStore';
 import { generateWidgetSnippet, getPlatformOAuthDescriptor } from '@/lib/platformOAuth';
-import { getPlatformRedirectUri } from '@/lib/platformOAuthCallback';
-
-function getAppOrigin(request: Request): string {
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
-  }
-  return new URL(request.url).origin;
-}
+import { getAppOrigin, getPlatformRedirectUri } from '@/lib/platformOAuthCallback';
 
 export async function GET(request: Request) {
   const auth = await requireApiAuth();

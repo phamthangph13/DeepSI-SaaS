@@ -7,18 +7,13 @@ import { listAgentRoles } from '@/lib/cmsStore';
 import type { BillingCycleId } from '@/data/pricing';
 import { EMAIL_REGEX, normalizeEmail } from '@/lib/security';
 import {
+  getAppOrigin,
   handlePlatformOAuthCallback,
   hasMatchingPlatformOAuthState,
+  hasPendingPlatformOAuthCookie,
 } from '@/lib/platformOAuthCallback';
 
 const OAUTH_STATE_COOKIE = 'deepsi_oauth_state';
-
-function getAppOrigin(request: Request): string {
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
-  }
-  return new URL(request.url).origin;
-}
 
 function safeCompareState(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -42,13 +37,16 @@ export async function GET(
   const code = reqUrl.searchParams.get('code');
   const returnedState = reqUrl.searchParams.get('state') || '';
 
-  // If this OAuth callback belongs to a Workspace Platform Connection (Google Sheets/Gmail/Facebook Fanpage), delegate directly!
-  if (await hasMatchingPlatformOAuthState(returnedState)) {
-    return handlePlatformOAuthCallback(request);
-  }
-
   const cookieStore = await cookies();
   const rawStateCookie = cookieStore.get(OAUTH_STATE_COOKIE)?.value;
+
+  // If this OAuth callback belongs to a Workspace Platform Connection (Google Sheets/Gmail/Facebook Fanpage), delegate directly!
+  if (
+    (await hasMatchingPlatformOAuthState(returnedState)) ||
+    ((await hasPendingPlatformOAuthCookie()) && !rawStateCookie)
+  ) {
+    return handlePlatformOAuthCallback(request);
+  }
 
   if (!code || !rawStateCookie) {
     return NextResponse.redirect(`${origin}/dang-nhap?error=oauth_cancelled`);
@@ -119,7 +117,7 @@ export async function GET(
     } else {
       const appId = process.env.FACEBOOK_APP_ID || '';
       const appSecret = process.env.FACEBOOK_APP_SECRET || '';
-      const tokenUrl = new URL('https://graph.facebook.com/v20.0/oauth/access_token');
+      const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
       tokenUrl.searchParams.set('client_id', appId);
       tokenUrl.searchParams.set('client_secret', appSecret);
       tokenUrl.searchParams.set('redirect_uri', redirectUri);
