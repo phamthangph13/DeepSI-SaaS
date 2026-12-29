@@ -79,6 +79,24 @@ export async function POST(request: Request) {
       const user = await findUserById(conn.userId);
       if (!user || user.status !== 'active') continue;
 
+      // Enforce Free plan monthly token quota (1B tokens/month)
+      if (
+        user.monthlyTokenLimit !== null &&
+        user.tokensUsedThisMonth >= user.monthlyTokenLimit
+      ) {
+        await recordSocialAutomationEvent({
+          userId: user.id,
+          connectionId: conn.id,
+          platformName: conn.accountLabel,
+          kind: 'messenger_reply',
+          outputText:
+            '[Hết hạn mức 1B token gói Free] Vui lòng nâng cấp lên gói Mythos để tiếp tục vận hành 24/7 không giới hạn.',
+          provider: 'quota-guard',
+          status: 'skipped_by_policy',
+        });
+        continue;
+      }
+
       // Resolve primary assigned AI Agent & its governance policy
       const primaryAgentId = conn.assignedAgentIds.find((id) => user.activeAgentIds.includes(id))
         || conn.assignedAgentIds[0];

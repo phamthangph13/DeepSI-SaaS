@@ -173,8 +173,10 @@ export async function updateAgentRole(
 ): Promise<DynamicAgentRole | null> {
   const db = await getDb();
   const col = db.collection<DynamicAgentRole>('agent_roles');
-  const { id: _ignoreId, ...safeUpdates } = updates;
+  const { id: _ignoreId, ...rawUpdates } = updates as Partial<DynamicAgentRole> & { _id?: unknown };
+  const { _id: _ignoreMongoId, ...safeUpdates } = rawUpdates;
   void _ignoreId;
+  void _ignoreMongoId;
   await col.updateOne({ id }, { $set: safeUpdates });
   await recordAuditLog({
     actor,
@@ -256,8 +258,10 @@ export async function updatePlatform(
 ): Promise<PlatformItem | null> {
   const db = await getDb();
   const col = db.collection<PlatformItem>('platforms');
-  const { id: _ignoreId, ...safeUpdates } = updates;
+  const { id: _ignoreId, ...rawUpdates } = updates as Partial<PlatformItem> & { _id?: unknown };
+  const { _id: _ignoreMongoId, ...safeUpdates } = rawUpdates;
   void _ignoreId;
+  void _ignoreMongoId;
   await col.updateOne({ id }, { $set: safeUpdates });
   await recordAuditLog({
     actor,
@@ -365,6 +369,12 @@ export async function upsertClientConnection(input: {
     encryptedTokens: input.encryptedTokens ?? existing?.encryptedTokens,
     assignedAgentIds: mergedAgentIds,
     status: 'connected',
+    isPaused: existing?.isPaused ?? false,
+    channelPermissions: existing?.channelPermissions,
+    operatingSchedule: existing?.operatingSchedule,
+    approvalMode: existing?.approvalMode,
+    dataPolicy: existing?.dataPolicy,
+    widgetGreeting: existing?.widgetGreeting,
     adminNote: existing?.adminNote,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -384,20 +394,12 @@ export async function updateClientConnectionAgents(input: {
   connectionId: string;
   assignedAgentIds: string[];
 }): Promise<PlatformConnection | null> {
-  const db = await getDb();
-  const col = db.collection<StoredPlatformConnection>('platform_connections');
   const deduped = Array.from(new Set(input.assignedAgentIds.filter((id) => id.trim().length > 0)));
-  await col.updateOne(
-    { id: input.connectionId, userId: input.userId },
-    {
-      $set: {
-        assignedAgentIds: deduped,
-        updatedAt: new Date().toISOString(),
-      },
-    }
-  );
-  const updated = await col.findOne({ id: input.connectionId, userId: input.userId });
-  return updated ? sanitizeConnection(updated) : null;
+  return updateClientConnectionSettings({
+    userId: input.userId,
+    connectionId: input.connectionId,
+    assignedAgentIds: deduped,
+  });
 }
 
 export async function deleteClientConnection(userId: string, connectionId: string): Promise<boolean> {
@@ -529,10 +531,29 @@ export async function updateClientConnectionSettings(input: {
     updatedAt: new Date().toISOString(),
   };
   if (typeof input.isPaused === 'boolean') patch.isPaused = input.isPaused;
-  if (input.channelPermissions) patch.channelPermissions = input.channelPermissions;
+  if (input.channelPermissions) {
+    const cleanPerms: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(input.channelPermissions)) {
+      if (typeof k === 'string' && k.length <= 64 && typeof v === 'boolean') {
+        cleanPerms[k] = v;
+      }
+    }
+    patch.channelPermissions = cleanPerms;
+  }
   if (input.operatingSchedule) patch.operatingSchedule = input.operatingSchedule;
   if (input.approvalMode) patch.approvalMode = input.approvalMode;
-  if (input.dataPolicy) patch.dataPolicy = input.dataPolicy;
+  if (input.dataPolicy) {
+    const dp = input.dataPolicy;
+    patch.dataPolicy = {
+      docAccessMode: dp.docAccessMode === 'selected' ? 'selected' : 'all-active',
+      allowedDocIds: Array.isArray(dp.allowedDocIds)
+        ? dp.allowedDocIds.filter((x): x is string => typeof x === 'string').slice(0, 100)
+        : [],
+      maskPiiInLogs: Boolean(dp.maskPiiInLogs),
+      autoCaptureCrm: Boolean(dp.autoCaptureCrm),
+      retentionDays: dp.retentionDays === 30 || dp.retentionDays === 365 ? dp.retentionDays : 90,
+    };
+  }
   if (typeof input.widgetGreeting === 'string') patch.widgetGreeting = input.widgetGreeting.trim();
   if (Array.isArray(input.assignedAgentIds)) patch.assignedAgentIds = input.assignedAgentIds;
   if (typeof input.accountLabel === 'string' && input.accountLabel.trim()) {
@@ -619,24 +640,47 @@ export async function upsertAgentPolicy(input: {
   const current = await getAgentPolicy(input.userId, input.agent);
   const now = new Date().toISOString();
 
+  const validLevels = new Set(['none', 'read', 'reply', 'full']);
+  const sanitizedChannelAccess: AgentPolicyDoc['channelAccess'] = input.policy.channelAccess
+    ? Object.fromEntries(
+        Object.entries(input.policy.channelAccess).filter(
+          ([k, v]) => typeof k === 'string' && !k.includes('.') && validLevels.has(v)
+        )
+      )
+    : current.channelAccess;
+
   const next: AgentPolicyDoc = {
     userId: input.userId,
     agentId: input.agent.id,
     allowedActions: Array.isArray(input.policy.allowedActions)
       ? input.policy.allowedActions
+          .filter((a) => a && typeof a.key === 'string' && typeof a.label === 'string')
+          .map((a) => ({
+            key: a.key.slice(0, 64),
+            label: a.label.trim().slice(0, 200),
+            description: typeof a.description === 'string' ? a.description.slice(0, 300) : '',
+            enabled: Boolean(a.enabled),
+          }))
       : current.allowedActions,
     forbiddenRules: Array.isArray(input.policy.forbiddenRules)
       ? input.policy.forbiddenRules
+          .filter((r) => r && typeof r.id === 'string' && typeof r.label === 'string')
+          .map((r) => ({
+            id: r.id.slice(0, 64),
+            label: r.label.trim().slice(0, 240),
+            enabled: Boolean(r.enabled),
+            isSystem: Boolean(r.isSystem),
+          }))
       : current.forbiddenRules,
     autonomyMode: input.policy.autonomyMode || current.autonomyMode,
     customPersonaNote:
       typeof input.policy.customPersonaNote === 'string'
-        ? input.policy.customPersonaNote
+        ? input.policy.customPersonaNote.slice(0, 1000)
         : current.customPersonaNote,
-    channelAccess: input.policy.channelAccess || current.channelAccess,
+    channelAccess: sanitizedChannelAccess,
     docAccessMode: input.policy.docAccessMode || current.docAccessMode,
     allowedDocIds: Array.isArray(input.policy.allowedDocIds)
-      ? input.policy.allowedDocIds
+      ? input.policy.allowedDocIds.filter((x): x is string => typeof x === 'string').slice(0, 100)
       : current.allowedDocIds,
     sensitiveAccess: input.policy.sensitiveAccess || current.sensitiveAccess,
     updatedAt: now,
@@ -731,13 +775,18 @@ export async function updateScheduledTask(
   const existing = await col.findOne({ userId, id: taskId });
   if (!existing) return null;
 
-  const merged = {
+  // Strip undefined keys so partial PATCH calls never wipe existing fields
+  const definedPatch = Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== undefined)
+  ) as Partial<Omit<AgentScheduledTask, 'id' | 'userId' | 'createdAt'>>;
+
+  const merged: AgentScheduledTask = {
     ...stripMongoId(existing),
-    ...patch,
+    ...definedPatch,
     updatedAt: new Date().toISOString(),
   };
   // Recompute nextRunAt whenever schedule fields or enabled flag changed (unless explicitly provided)
-  if (patch.nextRunAt === undefined) {
+  if (!('nextRunAt' in definedPatch)) {
     merged.nextRunAt = computeNextRunAt(merged);
   }
 

@@ -31,6 +31,18 @@ export async function POST(request: Request) {
 
     // 1. Draft AI Facebook Post from Active SOP docs (scoped to connection's dataPolicy if provided)
     if (action === 'draft') {
+      if (
+        auth.user.monthlyTokenLimit !== null &&
+        auth.user.tokensUsedThisMonth >= auth.user.monthlyTokenLimit
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Tài khoản Free đã dùng hết hạn mức 1B token tháng này. Vui lòng nâng cấp gói Mythos.',
+          },
+          { status: 403 }
+        );
+      }
       if (topic.length < 4) {
         return NextResponse.json(
           { error: 'Vui lòng nhập chủ đề bài viết (ít nhất 4 ký tự).' },

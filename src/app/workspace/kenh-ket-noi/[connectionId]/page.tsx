@@ -210,6 +210,8 @@ export default function PlatformManagePage() {
             : 'Đã lưu cấu hình quyền hạn, dữ liệu và nhân sự cho nền tảng!'
         );
       }
+    } catch {
+      setError('Không thể kết nối máy chủ. Vui lòng thử lại.');
     } finally {
       setSaving(false);
     }

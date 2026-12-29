@@ -172,6 +172,8 @@ export default function AgentManagePage() {
           'Đã lưu ma trận quyền Được phép / Không được phép & phân quyền truy cập (đã đồng bộ với các nền tảng).'
         );
       }
+    } catch {
+      setError('Không thể kết nối máy chủ. Vui lòng thử lại.');
     } finally {
       setSaving(false);
     }

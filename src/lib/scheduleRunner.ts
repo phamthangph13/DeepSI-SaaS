@@ -67,6 +67,31 @@ export async function executeScheduledTask(
     customPersonaNote: policy?.customPersonaNote,
   };
 
+  // Enforce Free plan monthly token limit (1B tokens/month)
+  if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
+    const msg =
+      'Tài khoản Free đã chạm hạn mức 1B token tháng này — tác vụ hẹn giờ tạm hoãn. Nâng cấp Mythos để chạy không giới hạn.';
+    const event = await recordSocialAutomationEvent({
+      userId: user.id,
+      connectionId: conn?.id || 'internal',
+      agentId: task.agentId,
+      platformName: conn?.accountLabel || `Nội bộ · ${agentTitle}`,
+      kind: 'scheduled_task',
+      incomingText: `[Lịch hẹn] ${task.title}`,
+      outputText: msg,
+      provider: 'quota-guard',
+      status: 'skipped_by_policy',
+    });
+    const updatedTask = await updateScheduledTask(user.id, task.id, {
+      lastRunAt: new Date().toISOString(),
+      lastStatus: 'failed',
+      lastOutput: msg,
+      nextRunAt: task.scheduleType === 'once' ? undefined : computeNextRunAt(task),
+      enabled: task.scheduleType === 'once' ? false : task.enabled,
+    });
+    return { ok: false, status: 'failed', output: msg, event, updatedTask };
+  }
+
   // Block if target channel is paused
   if (conn?.isPaused) {
     const msg = `Kênh "${conn.accountLabel}" đang ở trạng thái Tạm dừng nên tác vụ hẹn giờ đã được giữ lại.`;
