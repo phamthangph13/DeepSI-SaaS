@@ -1031,7 +1031,7 @@ export async function deleteUserWorkflowTemplate(userId: string, id: string): Pr
 
 /**
  * Finds the highest-priority running workflow template scoped to a specific connectionId
- * (prefers the most recently started template when multiple running templates include the same channel).
+ * (matches either targetConnectionIds OR a platform node placed on the Canvas).
  */
 export async function findActiveTemplateForConnection(
   userId: string,
@@ -1043,7 +1043,10 @@ export async function findActiveTemplateForConnection(
     .find({
       userId,
       isRunning: true,
-      targetConnectionIds: connectionId,
+      $or: [
+        { targetConnectionIds: connectionId },
+        { nodes: { $elemMatch: { kind: 'platform', refId: connectionId } } },
+      ],
     })
     .sort({ lastStartedAt: -1, updatedAt: -1 })
     .limit(1)

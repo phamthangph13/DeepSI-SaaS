@@ -127,7 +127,27 @@ export async function POST(request: Request) {
     }
 
     const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
-    if (!isWithinOperatingSchedule(activeTemplate?.operatingSchedule || conn.operatingSchedule)) {
+    if (!activeTemplate) {
+      await recordSocialAutomationEvent({
+        userId: user.id,
+        connectionId: conn.id,
+        platformName: conn.accountLabel,
+        kind: 'messenger_reply',
+        incomingText,
+        outputText:
+          '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Zalo OA này (vào Bước 4 · Vận hành để bật chạy).',
+        provider: 'policy-guard',
+        status: 'skipped_by_policy',
+      });
+      return NextResponse.json({ ok: true, blocked: 'no_running_template' }, { status: 200 });
+    }
+    const zaloPlatformCfg = activeTemplate.nodes.find(
+      (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
+    )?.platformConfig;
+    if (zaloPlatformCfg?.allowReplyDm === false) {
+      return NextResponse.json({ ok: true, blocked: 'canvas_dm_disabled' }, { status: 200 });
+    }
+    if (!isWithinOperatingSchedule(activeTemplate.operatingSchedule || conn.operatingSchedule)) {
       return NextResponse.json({ ok: true, blocked: 'outside_schedule' }, { status: 200 });
     }
 
@@ -136,6 +156,7 @@ export async function POST(request: Request) {
       connection: conn,
       incomingText,
       isComment: false,
+      targetRecipientId: senderId,
       templateOverride: activeTemplate,
       dryRun: false,
     });

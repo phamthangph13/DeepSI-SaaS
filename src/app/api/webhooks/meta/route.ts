@@ -106,6 +106,9 @@ export async function POST(request: Request) {
         }
 
         const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+        const igPlatformCfg = activeTemplate?.nodes.find(
+          (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
+        )?.platformConfig;
         const templateAgentIds = activeTemplate
           ? activeTemplate.nodes.filter((n) => n.kind === 'agent').map((n) => n.refId)
           : [];
@@ -136,10 +139,26 @@ export async function POST(request: Request) {
             const isEcho = Boolean(msgEvent?.message?.is_echo);
             if (!senderId || !text || isEcho || senderId === igAccountId) continue;
 
+            if (!activeTemplate) {
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                platformName: conn.accountLabel,
+                kind: 'messenger_reply',
+                incomingText: formatLogText(text),
+                outputText:
+                  '[Đã dừng] Không có Template phối hợp nào đang BẬT cho kênh này (vào Bước 4 · Vận hành để bật chạy).',
+                provider: 'policy-guard',
+                status: 'skipped_by_policy',
+              });
+              continue;
+            }
+
             const dmAllowed =
               !conn.isPaused &&
               withinSchedule &&
               conn.channelPermissions?.auto_reply_dm !== false &&
+              igPlatformCfg?.allowReplyDm !== false &&
               agentCanReply;
 
             if (!dmAllowed) {
@@ -245,15 +264,32 @@ export async function POST(request: Request) {
             const fromId = val.from?.id ? String(val.from.id) : '';
             if (!commentId || !commentText || fromId === igAccountId) continue;
 
+            if (!activeTemplate) {
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                platformName: conn.accountLabel,
+                kind: 'comment_reply',
+                incomingText: formatLogText(commentText),
+                outputText:
+                  '[Đã dừng] Không có Template phối hợp nào đang BẬT cho kênh này (vào Bước 4 · Vận hành để bật chạy).',
+                provider: 'policy-guard',
+                status: 'skipped_by_policy',
+              });
+              continue;
+            }
+
             const canPublicReply =
               !conn.isPaused &&
               withinSchedule &&
               conn.channelPermissions?.auto_reply_comment !== false &&
+              igPlatformCfg?.allowReplyComment !== false &&
               agentCanReply;
             const canCommentToDm =
               !conn.isPaused &&
               withinSchedule &&
               conn.channelPermissions?.comment_to_dm !== false &&
+              igPlatformCfg?.allowCommentToDm !== false &&
               agentCanReply;
 
             if (!canPublicReply && !canCommentToDm) continue;
@@ -388,6 +424,9 @@ export async function POST(request: Request) {
 
       // 1. Check if a running Workflow Template is explicitly scoped to this Fanpage connection!
       const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+      const fbPlatformCfg = activeTemplate?.nodes.find(
+        (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
+      )?.platformConfig;
       const templateAgentIds = activeTemplate
         ? activeTemplate.nodes.filter((n) => n.kind === 'agent').map((n) => n.refId)
         : [];
@@ -420,11 +459,27 @@ export async function POST(request: Request) {
 
           if (!senderId || !text || isEcho || senderId === pageId) continue;
 
+          if (!activeTemplate) {
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              platformName: conn.accountLabel,
+              kind: 'messenger_reply',
+              incomingText: formatLogText(text),
+              outputText:
+                '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Fanpage này (vào Bước 4 · Vận hành để bật chạy).',
+              provider: 'policy-guard',
+              status: 'skipped_by_policy',
+            });
+            continue;
+          }
+
           // Enforce channel pause, operating hours, and messenger reply permission
           const dmAllowed =
             !conn.isPaused &&
             withinSchedule &&
             conn.channelPermissions?.auto_reply_messenger !== false &&
+            fbPlatformCfg?.allowReplyDm !== false &&
             agentCanReply;
 
           if (!dmAllowed) {
@@ -542,10 +597,26 @@ export async function POST(request: Request) {
 
           if (!commentId || !commentText || fromId === pageId) continue;
 
+          if (!activeTemplate) {
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              platformName: conn.accountLabel,
+              kind: 'comment_reply',
+              incomingText: formatLogText(commentText),
+              outputText:
+                '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Fanpage này (vào Bước 4 · Vận hành để bật chạy).',
+              provider: 'policy-guard',
+              status: 'skipped_by_policy',
+            });
+            continue;
+          }
+
           const commentAllowed =
             !conn.isPaused &&
             withinSchedule &&
             conn.channelPermissions?.auto_reply_comment !== false &&
+            fbPlatformCfg?.allowReplyComment !== false &&
             agentCanReply;
 
           if (!commentAllowed) {
