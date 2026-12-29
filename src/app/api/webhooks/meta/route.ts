@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
+  findActiveTemplateForConnection,
   getAgentPolicy,
   getStoredConnectionWithTokens,
   listAgentRoles,
@@ -97,32 +98,55 @@ export async function POST(request: Request) {
         continue;
       }
 
-      // Resolve primary assigned AI Agent & its governance policy
-      const primaryAgentId = conn.assignedAgentIds.find((id) => user.activeAgentIds.includes(id))
-        || conn.assignedAgentIds[0];
+      // 1. Check if a running Workflow Template is explicitly scoped to this Fanpage connection!
+      const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+      const templateAgentIds = activeTemplate
+        ? activeTemplate.nodes.filter((n) => n.kind === 'agent').map((n) => n.refId)
+        : [];
+
+      // Resolve primary assigned AI Agent & its governance policy (Template agents take priority!)
+      const candidateAgentIds =
+        templateAgentIds.length > 0 ? templateAgentIds : conn.assignedAgentIds;
+      const primaryAgentId =
+        candidateAgentIds.find((id) => user.activeAgentIds.includes(id)) || candidateAgentIds[0];
       const primaryRole = primaryAgentId
         ? allRoles.find((r) => r.id === primaryAgentId)
         : undefined;
       const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
 
-      // Intersect permitted SOP doc IDs between Channel DataPolicy and Agent Policy
-      const chDocs = conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
-      const agDocs = agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
-      const allowedDocIds =
-        chDocs && agDocs
-          ? chDocs.filter((id) => agDocs.includes(id))
-          : chDocs ?? agDocs ?? null;
+      // Resolve permitted SOP doc IDs:
+      // - If active Template explicitly selects SOP docs, use Template's SOP scope (strict brand isolation!)
+      // - Otherwise intersect Channel DataPolicy and Agent Policy
+      let allowedDocIds: string[] | null = null;
+      if (activeTemplate && activeTemplate.docScopeMode === 'selected') {
+        allowedDocIds = activeTemplate.allowedDocIds || [];
+      } else {
+        const chDocs =
+          conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
+        const agDocs =
+          agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
+        allowedDocIds =
+          chDocs && agDocs
+            ? chDocs.filter((id) => agDocs.includes(id))
+            : chDocs ?? agDocs ?? null;
+      }
 
       const guardrails: AIGuardrailContext = {
         allowedDocIds,
         allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
         forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-        customPersonaNote: agentPolicy?.customPersonaNote,
+        customPersonaNote: [
+          activeTemplate ? `Đang chạy theo kịch bản: "${activeTemplate.name}".` : '',
+          agentPolicy?.customPersonaNote || '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
       };
 
       const maskLogs = conn.dataPolicy?.maskPiiInLogs !== false;
       const formatLogText = (t: string) => (maskLogs ? maskSensitivePii(t) : t);
-      const withinSchedule = isWithinOperatingSchedule(conn.operatingSchedule);
+      const effectiveSchedule = activeTemplate?.operatingSchedule || conn.operatingSchedule;
+      const withinSchedule = isWithinOperatingSchedule(effectiveSchedule);
       const draftOnly =
         conn.approvalMode === 'draft-approval' || agentPolicy?.autonomyMode === 'draft-only';
       const agentCanReply =

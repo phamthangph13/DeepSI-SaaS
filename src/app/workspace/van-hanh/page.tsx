@@ -19,9 +19,16 @@ import {
   MessageSquare,
   FileText,
   AlertCircle,
+  SlidersHorizontal,
+  AlertTriangle,
 } from 'lucide-react';
 import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
 import { PlatformLogo } from '@/components/shared/PlatformLogo';
+import { useWorkspace } from '@/components/workspace/WorkspaceProvider';
+import {
+  TemplateScopeModal,
+  type TemplateScopePayload,
+} from '@/components/workspace/TemplateScopeModal';
 import type {
   AgentWorkflowTemplate,
   DynamicAgentRole,
@@ -30,7 +37,9 @@ import type {
 } from '@/lib/cmsStore';
 
 export default function WorkspaceRunTemplatesPage() {
+  const { user } = useWorkspace();
   const [activeTab, setActiveTab] = useState<'templates' | 'social'>('templates');
+  const [scopeEditingTpl, setScopeEditingTpl] = useState<AgentWorkflowTemplate | null>(null);
   const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
   const [agents, setAgents] = useState<DynamicAgentRole[]>([]);
   const [connections, setConnections] = useState<PlatformConnection[]>([]);
@@ -216,6 +225,50 @@ export default function WorkspaceRunTemplatesPage() {
   };
 
   const runningCount = templates.filter((t) => t.isRunning).length;
+
+  // Detect channel conflicts when 2+ running templates target the exact same Fanpage/Shop connection
+  const runningConnUsage = new Map<string, string[]>();
+  for (const t of templates) {
+    if (!t.isRunning) continue;
+    for (const cid of t.targetConnectionIds ?? []) {
+      const list = runningConnUsage.get(cid) ?? [];
+      list.push(t.name);
+      runningConnUsage.set(cid, list);
+    }
+  }
+
+  const handleSaveTemplateScope = async (
+    tpl: AgentWorkflowTemplate,
+    scope: TemplateScopePayload
+  ) => {
+    setBusyKey(`scope-${tpl.id}`);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await fetch('/api/workspace/workflows', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: tpl.id,
+          ...scope,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTemplates((prev) => prev.map((t) => (t.id === tpl.id ? data.template : t)));
+        setScopeEditingTpl(null);
+        setNotice(
+          `Đã cập nhật phạm vi cho "${tpl.name}" (${scope.targetConnectionIds.length} kênh · ${
+            scope.docScopeMode === 'selected' ? `${scope.allowedDocIds.length} SOP riêng` : 'Tất cả SOP'
+          }).`
+        );
+      } else {
+        setErrorMsg('Không thể cập nhật phạm vi kênh & SOP.');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const resolveNodeLabel = (nodeId: string, tpl: AgentWorkflowTemplate) => {
     const node = tpl.nodes.find((n) => n.id === nodeId);
@@ -606,6 +659,20 @@ export default function WorkspaceRunTemplatesPage() {
             const platformNodes = tpl.nodes.filter((n) => n.kind === 'platform');
             const agentNodes = tpl.nodes.filter((n) => n.kind === 'agent');
             const expanded = expandedId === tpl.id;
+            const scopedConns = (tpl.targetConnectionIds ?? [])
+              .map((cid) => connections.find((c) => c.id === cid))
+              .filter((c): c is PlatformConnection => Boolean(c));
+            const conflictNames = tpl.isRunning
+              ? scopedConns
+                  .filter((c) => (runningConnUsage.get(c.id)?.length ?? 0) > 1)
+                  .map((c) => c.accountLabel)
+              : [];
+            const scopedDocLabels =
+              tpl.docScopeMode === 'selected'
+                ? (tpl.allowedDocIds ?? [])
+                    .map((did) => user.knowledgeDocs.find((d) => d.id === did)?.title)
+                    .filter((x): x is string => Boolean(x))
+                : [];
 
             return (
               <div
@@ -645,6 +712,45 @@ export default function WorkspaceRunTemplatesPage() {
 
                       {tpl.description && (
                         <p className="text-xs text-[#475569]">{tpl.description}</p>
+                      )}
+
+                      {/* Template Execution Scope Summary: Specific Fanpages/Shops + Isolated SOP Docs */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-[11px] font-semibold text-[#64748B]">Áp dụng:</span>
+                        {scopedConns.length > 0 ? (
+                          scopedConns.map((c) => (
+                            <span
+                              key={c.id}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#EFF6FF] border border-[#BAE6FD] pl-1 pr-2 py-0.5 text-[11px] font-semibold text-[#0369A1]"
+                            >
+                              <PlatformLogo slugOrId={c.platformName || c.platformId} size={15} />
+                              {c.accountLabel}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-[#64748B] italic">
+                            Chưa gắn kênh cụ thể (chế độ nội bộ)
+                          </span>
+                        )}
+                        <span className="text-[#CBD5E1]">·</span>
+                        <span className="inline-flex items-center gap-1 rounded-md bg-[#F8FAFC] border border-[#CBD5E1] px-2 py-0.5 text-[11px] font-semibold text-[#334155]">
+                          <FileText className="h-3 w-3 text-[#0284C7]" />
+                          {tpl.docScopeMode === 'selected'
+                            ? scopedDocLabels.length > 0
+                              ? `${scopedDocLabels.length} SOP riêng (${scopedDocLabels.slice(0, 2).join(', ')}${scopedDocLabels.length > 2 ? '...' : ''})`
+                              : '0 SOP được chọn'
+                            : 'Tất cả SOP đang bật'}
+                        </span>
+                      </div>
+
+                      {conflictNames.length > 0 && (
+                        <div className="rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2.5 py-1.5 inline-flex items-center gap-1.5 text-[11px] text-[#92400E]">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Trùng kênh <strong>{conflictNames.join(', ')}</strong> với Template khác
+                            đang chạy — hệ thống ưu tiên Template kích hoạt gần nhất.
+                          </span>
+                        </div>
                       )}
 
                       {/* Compact Visual Preview of Platforms & Pixel Staff inside this Template */}
@@ -727,6 +833,15 @@ export default function WorkspaceRunTemplatesPage() {
                       </button>
                     )}
 
+                    <button
+                      type="button"
+                      onClick={() => setScopeEditingTpl(tpl)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1] text-xs font-semibold px-3 py-2 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Đổi kênh &amp; SOP
+                    </button>
+
                     <Link
                       href={`/workspace/phoi-hop?template=${encodeURIComponent(tpl.id)}`}
                       className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white hover:border-[#0284C7] text-[#334155] text-xs font-semibold px-3 py-2"
@@ -804,6 +919,24 @@ export default function WorkspaceRunTemplatesPage() {
         )}
       </div>
         </>
+      )}
+
+      {scopeEditingTpl && (
+        <TemplateScopeModal
+          templateName={scopeEditingTpl.name}
+          connections={connections}
+          knowledgeDocs={user.knowledgeDocs}
+          initialScope={{
+            targetConnectionIds: scopeEditingTpl.targetConnectionIds ?? [],
+            docScopeMode:
+              scopeEditingTpl.docScopeMode === 'selected' ? 'selected' : 'all-active',
+            allowedDocIds: scopeEditingTpl.allowedDocIds ?? [],
+            operatingSchedule: scopeEditingTpl.operatingSchedule || '24-7',
+          }}
+          saving={busyKey === `scope-${scopeEditingTpl.id}`}
+          onClose={() => setScopeEditingTpl(null)}
+          onSave={(scope) => handleSaveTemplateScope(scopeEditingTpl, scope)}
+        />
       )}
     </div>
   );

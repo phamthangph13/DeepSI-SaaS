@@ -10,6 +10,19 @@ import {
   type WorkflowNode,
 } from '@/lib/cmsStore';
 
+import type { OperatingSchedule } from '@/lib/governance';
+
+function sanitizeIdList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return Array.from(
+    new Set(raw.filter((x): x is string => typeof x === 'string' && x.trim().length > 0))
+  ).slice(0, 100);
+}
+
+function parseSchedule(raw: unknown): OperatingSchedule | undefined {
+  return raw === '24-7' || raw === 'after-hours' || raw === 'business-hours' ? raw : undefined;
+}
+
 function sanitizeNodes(raw: unknown): WorkflowNode[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -89,6 +102,10 @@ export async function POST(request: Request) {
       description: typeof body.description === 'string' ? body.description.slice(0, 200) : '',
       nodes,
       edges,
+      targetConnectionIds: sanitizeIdList(body.targetConnectionIds),
+      docScopeMode: body.docScopeMode === 'selected' ? 'selected' : 'all-active',
+      allowedDocIds: sanitizeIdList(body.allowedDocIds),
+      operatingSchedule: parseSchedule(body.operatingSchedule),
     });
 
     return NextResponse.json({ ok: true, template }, { status: 201 });
@@ -115,6 +132,10 @@ export async function PUT(request: Request) {
         description: typeof body.description === 'string' ? body.description : '',
         nodes,
         edges,
+        targetConnectionIds: sanitizeIdList(body.targetConnectionIds),
+        docScopeMode: body.docScopeMode === 'selected' ? 'selected' : 'all-active',
+        allowedDocIds: sanitizeIdList(body.allowedDocIds),
+        operatingSchedule: parseSchedule(body.operatingSchedule),
       });
       return NextResponse.json({ ok: true, template: created });
     }
@@ -124,8 +145,15 @@ export async function PUT(request: Request) {
       id,
       name: typeof body.name === 'string' ? body.name.slice(0, 80) : undefined,
       description: typeof body.description === 'string' ? body.description.slice(0, 200) : undefined,
-      nodes,
-      edges,
+      nodes: Array.isArray(body.nodes) ? nodes : undefined,
+      edges: Array.isArray(body.edges) ? edges : undefined,
+      targetConnectionIds: sanitizeIdList(body.targetConnectionIds),
+      docScopeMode:
+        body.docScopeMode === 'all-active' || body.docScopeMode === 'selected'
+          ? body.docScopeMode
+          : undefined,
+      allowedDocIds: sanitizeIdList(body.allowedDocIds),
+      operatingSchedule: parseSchedule(body.operatingSchedule),
     });
 
     if (!updated) {

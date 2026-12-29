@@ -145,38 +145,69 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
       }
 
       const pagesRes = await fetch(
-        `https://graph.facebook.com/v21.0/me/accounts?access_token=${encodeURIComponent(tokenJson.access_token)}`
+        `https://graph.facebook.com/v21.0/me/accounts?limit=50&access_token=${encodeURIComponent(tokenJson.access_token)}`
       );
       const pagesJson = await pagesRes.json();
-      const firstPage = Array.isArray(pagesJson.data) ? pagesJson.data[0] : null;
+      const pages = Array.isArray(pagesJson.data)
+        ? pagesJson.data.filter(
+            (p: { id?: string; access_token?: string }) => p && p.id && p.access_token
+          )
+        : [];
 
-      if (firstPage?.id && firstPage?.access_token) {
-        accountLabel = firstPage.name || `Facebook Page #${firstPage.id}`;
-        providerAccountId = String(firstPage.id);
-        tokenBundle = {
-          userAccessToken: tokenJson.access_token,
-          pageId: firstPage.id,
-          pageAccessToken: firstPage.access_token,
-          pagesCount: pagesJson.data.length,
-        };
-        const subRes = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(firstPage.id)}/subscribed_apps`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-              subscribed_fields: 'messages,messaging_postbacks,feed',
-              access_token: firstPage.access_token,
-            }),
-          }
-        );
-        webhookSubscribed = subRes.ok;
-      } else {
-        tokenBundle = { userAccessToken: tokenJson.access_token };
-      }
       if (typeof tokenJson.expires_in === 'number') {
         tokenExpiresAt = new Date(Date.now() + tokenJson.expires_in * 1000).toISOString();
       }
+
+      // Multi-Fanpage support: save ALL Fanpages returned by Meta as independent connections!
+      if (pages.length > 0) {
+        const savedConnectionIds: string[] = [];
+        for (const page of pages) {
+          const pId = String(page.id);
+          const pName = page.name || `Facebook Page #${pId}`;
+          const subRes = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(pId)}/subscribed_apps`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                subscribed_fields: 'messages,messaging_postbacks,feed',
+                access_token: String(page.access_token),
+              }),
+            }
+          );
+          const encryptedPageTokens = encryptTokenPayload({
+            userAccessToken: tokenJson.access_token,
+            pageId: pId,
+            pageAccessToken: page.access_token,
+            pagesCount: pages.length,
+          });
+          const upserted = await upsertClientConnection({
+            user: auth.user,
+            platformId: platform.id,
+            accountLabel: pName,
+            providerAccountId: pId,
+            authMethod: 'oauth',
+            scopes: descriptor.scopes,
+            webhookSubscribed: subRes.ok,
+            tokenExpiresAt,
+            encryptedTokens: encryptedPageTokens,
+            assignedAgentIds: auth.user.activeAgentIds.slice(0, 1),
+          });
+          if (upserted.ok) {
+            savedConnectionIds.push(upserted.connection.id);
+          }
+        }
+
+        const query =
+          savedConnectionIds.length > 1
+            ? `connected=${encodeURIComponent(platform.id)}&pickPages=${encodeURIComponent(savedConnectionIds.join(','))}`
+            : `connected=${encodeURIComponent(platform.id)}`;
+        const res = NextResponse.redirect(`${origin}/workspace/kenh-ket-noi?${query}`);
+        res.cookies.delete(PLATFORM_OAUTH_COOKIE);
+        return res;
+      }
+
+      tokenBundle = { userAccessToken: tokenJson.access_token };
     } else if (saved.provider === 'instagram') {
       const igAppId = process.env.INSTAGRAM_APP_ID || '';
       const igAppSecret = process.env.INSTAGRAM_APP_SECRET || '';

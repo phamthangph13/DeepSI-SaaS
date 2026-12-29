@@ -22,6 +22,7 @@ import {
   FolderPlus,
   ChevronDown,
   ChevronRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { DEPARTMENTS } from '@/data/agents';
 import type {
@@ -31,8 +32,14 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from '@/lib/cmsStore';
+import type { OperatingSchedule } from '@/lib/governance';
+import type { KnowledgeDoc } from '@/lib/saasStore';
 import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
 import { PlatformLogo } from '@/components/shared/PlatformLogo';
+import {
+  TemplateScopeModal,
+  type TemplateScopePayload,
+} from '@/components/workspace/TemplateScopeModal';
 
 const NODE_W = 212;
 const NODE_H = 82;
@@ -181,10 +188,12 @@ export function AgentWorkflowCanvas({
   connections,
   agents,
   activeAgentIds,
+  knowledgeDocs = [],
 }: {
   connections: PlatformConnection[];
   agents: DynamicAgentRole[];
   activeAgentIds: string[];
+  knowledgeDocs?: KnowledgeDoc[];
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
@@ -195,6 +204,11 @@ export function AgentWorkflowCanvas({
   const [templateDesc, setTemplateDesc] = useState('');
   const [nodes, setNodes] = useState<WorkflowNode[]>([]);
   const [edges, setEdges] = useState<WorkflowEdge[]>([]);
+  const [targetConnectionIds, setTargetConnectionIds] = useState<string[]>([]);
+  const [docScopeMode, setDocScopeMode] = useState<'all-active' | 'selected'>('all-active');
+  const [allowedDocIds, setAllowedDocIds] = useState<string[]>([]);
+  const [operatingSchedule, setOperatingSchedule] = useState<OperatingSchedule>('24-7');
+  const [showScopeModal, setShowScopeModal] = useState(false);
 
   // Create template modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -246,6 +260,10 @@ export function AgentWorkflowCanvas({
       setTemplateDesc(tpl.description || '');
       setNodes(tpl.nodes ?? []);
       setEdges(tpl.edges ?? []);
+      setTargetConnectionIds(tpl.targetConnectionIds ?? []);
+      setDocScopeMode(tpl.docScopeMode === 'selected' ? 'selected' : 'all-active');
+      setAllowedDocIds(tpl.allowedDocIds ?? []);
+      setOperatingSchedule(tpl.operatingSchedule || '24-7');
       setSelectedEdgeId(null);
       setConnectingFromId(null);
       triggerFit();
@@ -323,10 +341,16 @@ export function AgentWorkflowCanvas({
     };
   }, [connections, agents, selectTemplateIntoEditor, triggerFit]);
 
-  const handleSaveTemplate = async () => {
+  const handleSaveTemplate = async (overrideScope?: TemplateScopePayload) => {
     setSaving(true);
     setNotice('');
     try {
+      const scope = overrideScope ?? {
+        targetConnectionIds,
+        docScopeMode,
+        allowedDocIds,
+        operatingSchedule,
+      };
       const res = await fetch('/api/workspace/workflows', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -336,6 +360,7 @@ export function AgentWorkflowCanvas({
           description: templateDesc,
           nodes,
           edges,
+          ...scope,
         }),
       });
       if (res.ok) {
@@ -620,8 +645,21 @@ export function AgentWorkflowCanvas({
 
           <button
             type="button"
+            onClick={() => setShowScopeModal(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1] px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            title="Chọn 1 hoặc nhiều Fanpage/Shop và bộ tài liệu SOP áp dụng cho Template này"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>
+              Phạm vi: {targetConnectionIds.length} kênh ·{' '}
+              {docScopeMode === 'selected' ? `${allowedDocIds.length} SOP` : 'All SOP'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             disabled={saving}
-            onClick={handleSaveTemplate}
+            onClick={() => handleSaveTemplate()}
             className="inline-flex items-center gap-1 rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
             <Save className="h-3.5 w-3.5" />
@@ -1298,6 +1336,32 @@ export function AgentWorkflowCanvas({
             </div>
           </form>
         </div>
+      )}
+
+      {showScopeModal && (
+        <TemplateScopeModal
+          templateName={templateName || 'Template sơ đồ 24/7'}
+          connections={connections}
+          knowledgeDocs={knowledgeDocs}
+          initialScope={{
+            targetConnectionIds,
+            docScopeMode,
+            allowedDocIds,
+            operatingSchedule,
+          }}
+          saving={saving}
+          onClose={() => setShowScopeModal(false)}
+          onSave={async (scope) => {
+            setTargetConnectionIds(scope.targetConnectionIds);
+            setDocScopeMode(scope.docScopeMode);
+            setAllowedDocIds(scope.allowedDocIds);
+            setOperatingSchedule(scope.operatingSchedule);
+            setShowScopeModal(false);
+            if (activeTemplateId) {
+              await handleSaveTemplate(scope);
+            }
+          }}
+        />
       )}
     </div>
   );

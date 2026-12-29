@@ -29,6 +29,7 @@ export default function WorkspaceCoordinationPage() {
       connections={connections}
       agents={agents}
       activeAgentIds={user.activeAgentIds}
+      knowledgeDocs={user.knowledgeDocs}
     />
   );
 }

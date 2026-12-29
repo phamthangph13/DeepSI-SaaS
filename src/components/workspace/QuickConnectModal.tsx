@@ -51,6 +51,7 @@ export function QuickConnectModal({
           platformId: platform.id,
           accountLabel: accountLabel.trim(),
           assignedAgentIds: [],
+          createNew: true,
         }),
       });
       const data = await res.json();

@@ -90,6 +90,10 @@ export interface AgentWorkflowTemplate {
   description?: string;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  targetConnectionIds?: string[];
+  docScopeMode?: 'all-active' | 'selected';
+  allowedDocIds?: string[];
+  operatingSchedule?: OperatingSchedule;
   isRunning: boolean;
   lastStartedAt?: string;
   runCount: number;
@@ -323,6 +327,8 @@ export async function upsertClientConnection(input: {
   webhookSubscribed?: boolean;
   tokenExpiresAt?: string;
   encryptedTokens?: EncryptedTokenBundle;
+  isPaused?: boolean;
+  createNew?: boolean;
 }): Promise<
   { ok: true; connection: PlatformConnection } | { ok: false; error: string; status: number }
 > {
@@ -343,7 +349,24 @@ export async function upsertClientConnection(input: {
   }
 
   const col = db.collection<StoredPlatformConnection>('platform_connections');
-  const existing = await col.findOne({ userId: input.user.id, platformId: platform.id });
+  const normalizedProviderAccountId = input.providerAccountId?.trim() || undefined;
+  const trimmedLabel = input.accountLabel.trim();
+
+  // Multi-Asset lookup: match by exact providerAccountId if present, else by accountLabel (unless createNew is requested)
+  let existing: StoredPlatformConnection | null = null;
+  if (normalizedProviderAccountId) {
+    existing = await col.findOne({
+      userId: input.user.id,
+      platformId: platform.id,
+      providerAccountId: normalizedProviderAccountId,
+    });
+  } else if (!input.createNew) {
+    existing = await col.findOne({
+      userId: input.user.id,
+      platformId: platform.id,
+      accountLabel: trimmedLabel,
+    });
+  }
   const now = new Date().toISOString();
 
   const mergedAgentIds =
@@ -351,16 +374,17 @@ export async function upsertClientConnection(input: {
       ? Array.from(new Set(input.assignedAgentIds))
       : existing?.assignedAgentIds ?? [];
 
+  const connectionId = existing?.id ?? `CON-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
   const doc: StoredPlatformConnection = {
-    id: existing?.id ?? `CON-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+    id: connectionId,
     userId: input.user.id,
     userEmail: input.user.email,
     businessName: input.user.businessName,
     userPlan: input.user.plan,
     platformId: platform.id,
     platformName: platform.name,
-    accountLabel: input.accountLabel.trim(),
-    providerAccountId: input.providerAccountId ?? existing?.providerAccountId,
+    accountLabel: trimmedLabel,
+    providerAccountId: normalizedProviderAccountId ?? existing?.providerAccountId ?? connectionId,
     authMethod: input.authMethod ?? existing?.authMethod ?? 'quick',
     scopes: input.scopes ?? existing?.scopes,
     widgetSnippet: input.widgetSnippet ?? existing?.widgetSnippet,
@@ -369,7 +393,8 @@ export async function upsertClientConnection(input: {
     encryptedTokens: input.encryptedTokens ?? existing?.encryptedTokens,
     assignedAgentIds: mergedAgentIds,
     status: 'connected',
-    isPaused: existing?.isPaused ?? false,
+    isPaused:
+      typeof input.isPaused === 'boolean' ? input.isPaused : existing?.isPaused ?? false,
     channelPermissions: existing?.channelPermissions,
     operatingSchedule: existing?.operatingSchedule,
     approvalMode: existing?.approvalMode,
@@ -380,11 +405,7 @@ export async function upsertClientConnection(input: {
     updatedAt: now,
   };
 
-  await col.updateOne(
-    { userId: input.user.id, platformId: platform.id },
-    { $set: doc },
-    { upsert: true }
-  );
+  await col.updateOne({ id: connectionId }, { $set: doc }, { upsert: true });
 
   return { ok: true, connection: sanitizeConnection(doc) };
 }
@@ -860,6 +881,10 @@ export async function createUserWorkflowTemplate(input: {
   description?: string;
   nodes?: WorkflowNode[];
   edges?: WorkflowEdge[];
+  targetConnectionIds?: string[];
+  docScopeMode?: 'all-active' | 'selected';
+  allowedDocIds?: string[];
+  operatingSchedule?: OperatingSchedule;
 }): Promise<AgentWorkflowTemplate> {
   const db = await getDb();
   const col = db.collection<AgentWorkflowTemplate>('agent_workflow_templates');
@@ -871,6 +896,10 @@ export async function createUserWorkflowTemplate(input: {
     description: input.description?.trim() || '',
     nodes: (input.nodes ?? []).slice(0, 60),
     edges: (input.edges ?? []).slice(0, 120),
+    targetConnectionIds: Array.from(new Set(input.targetConnectionIds ?? [])).slice(0, 100),
+    docScopeMode: input.docScopeMode === 'selected' ? 'selected' : 'all-active',
+    allowedDocIds: Array.from(new Set(input.allowedDocIds ?? [])).slice(0, 100),
+    operatingSchedule: input.operatingSchedule || '24-7',
     isRunning: false,
     runCount: 0,
     createdAt: now,
@@ -887,6 +916,10 @@ export async function updateUserWorkflowTemplate(input: {
   description?: string;
   nodes?: WorkflowNode[];
   edges?: WorkflowEdge[];
+  targetConnectionIds?: string[];
+  docScopeMode?: 'all-active' | 'selected';
+  allowedDocIds?: string[];
+  operatingSchedule?: OperatingSchedule;
 }): Promise<AgentWorkflowTemplate | null> {
   const db = await getDb();
   const col = db.collection<AgentWorkflowTemplate>('agent_workflow_templates');
@@ -898,6 +931,22 @@ export async function updateUserWorkflowTemplate(input: {
   };
   if (typeof input.name === 'string' && input.name.trim()) updates.name = input.name.trim();
   if (typeof input.description === 'string') updates.description = input.description.trim();
+  if (Array.isArray(input.targetConnectionIds)) {
+    updates.targetConnectionIds = Array.from(new Set(input.targetConnectionIds)).slice(0, 100);
+  }
+  if (input.docScopeMode === 'all-active' || input.docScopeMode === 'selected') {
+    updates.docScopeMode = input.docScopeMode;
+  }
+  if (Array.isArray(input.allowedDocIds)) {
+    updates.allowedDocIds = Array.from(new Set(input.allowedDocIds)).slice(0, 100);
+  }
+  if (
+    input.operatingSchedule === '24-7' ||
+    input.operatingSchedule === 'after-hours' ||
+    input.operatingSchedule === 'business-hours'
+  ) {
+    updates.operatingSchedule = input.operatingSchedule;
+  }
   if (Array.isArray(input.nodes)) updates.nodes = input.nodes.slice(0, 60);
   if (Array.isArray(input.edges)) updates.edges = input.edges.slice(0, 120);
 
@@ -942,6 +991,28 @@ export async function deleteUserWorkflowTemplate(userId: string, id: string): Pr
     .collection<AgentWorkflowTemplate>('agent_workflow_templates')
     .deleteOne({ userId, id });
   return res.deletedCount > 0;
+}
+
+/**
+ * Finds the highest-priority running workflow template scoped to a specific connectionId
+ * (prefers the most recently started template when multiple running templates include the same channel).
+ */
+export async function findActiveTemplateForConnection(
+  userId: string,
+  connectionId: string
+): Promise<AgentWorkflowTemplate | null> {
+  const db = await getDb();
+  const docs = await db
+    .collection<AgentWorkflowTemplate>('agent_workflow_templates')
+    .find({
+      userId,
+      isRunning: true,
+      targetConnectionIds: connectionId,
+    })
+    .sort({ lastStartedAt: -1, updatedAt: -1 })
+    .limit(1)
+    .toArray();
+  return docs[0] ? stripMongoId(docs[0]) : null;
 }
 
 // ======================== PRICING CONFIG CMS (NO SILENT INSERT) ========================

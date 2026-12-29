@@ -71,6 +71,12 @@ export async function getDb(): Promise<Db> {
 }
 
 async function ensureIndexes(db: Db): Promise<void> {
+  // Drop legacy 1-account-per-platform unique index so clients can connect multiple Fanpages/Shops/Sheets
+  await db
+    .collection('platform_connections')
+    .dropIndex('userId_1_platformId_1')
+    .catch(() => undefined);
+
   await Promise.all([
     db.collection('users').createIndex({ email: 1 }, { unique: true }),
     db.collection('pending_registrations').createIndex({ email: 1 }, { unique: true }),
@@ -86,7 +92,8 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection('agent_roles').createIndex({ id: 1 }, { unique: true }),
     db.collection('agent_roles').createIndex({ slug: 1 }, { unique: true }),
     db.collection('platforms').createIndex({ id: 1 }, { unique: true }),
-    db.collection('platform_connections').createIndex({ userId: 1, platformId: 1 }, { unique: true }),
+    db.collection('platform_connections').createIndex({ id: 1 }, { unique: true }),
+    db.collection('platform_connections').createIndex({ userId: 1, platformId: 1 }),
     db.collection('platform_connections').createIndex({ status: 1, updatedAt: -1 }),
     db.collection('agent_workflows').createIndex({ userId: 1 }, { unique: true }),
     db.collection('agent_workflow_templates').createIndex({ userId: 1, id: 1 }, { unique: true }),

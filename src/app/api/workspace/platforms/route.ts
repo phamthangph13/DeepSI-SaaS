@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { requireApiAuth } from '@/lib/auth';
 import {
@@ -73,12 +74,13 @@ export async function POST(request: Request) {
       platformId,
       accountLabel,
       assignedAgentIds,
+      createNew: Boolean(body.createNew),
       authMethod: descriptor?.autoConnectType === 'widget' ? 'widget' : 'quick',
       scopes: descriptor?.scopes,
       webhookSubscribed: true,
       widgetSnippet:
         descriptor?.autoConnectType === 'widget'
-          ? generateWidgetSnippet(origin, `WEB-${platformId}`)
+          ? generateWidgetSnippet(origin, `WEB-${crypto.randomUUID().slice(0, 6).toUpperCase()}`)
           : undefined,
     });
 
