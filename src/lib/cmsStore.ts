@@ -391,6 +391,62 @@ export async function deleteClientConnection(userId: string, connectionId: strin
   return res.deletedCount > 0;
 }
 
+export async function getStoredConnectionWithTokens(input: {
+  userId?: string;
+  connectionId?: string;
+  providerAccountId?: string;
+}): Promise<StoredPlatformConnection | null> {
+  const db = await getDb();
+  const query: Record<string, unknown> = {};
+  if (input.userId) query.userId = input.userId;
+  if (input.connectionId) query.id = input.connectionId;
+  if (input.providerAccountId) query.providerAccountId = input.providerAccountId;
+  const doc = await db.collection<StoredPlatformConnection>('platform_connections').findOne(query);
+  if (!doc) return null;
+  const { _id: _omit, ...rest } = doc as StoredPlatformConnection & { _id?: unknown };
+  void _omit;
+  return rest;
+}
+
+export interface SocialAutomationEvent {
+  id: string;
+  userId: string;
+  connectionId: string;
+  platformName: string;
+  kind: 'auto_post' | 'messenger_reply' | 'comment_reply';
+  incomingText?: string;
+  outputText: string;
+  externalId?: string;
+  provider: string;
+  status: 'success' | 'failed';
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export async function recordSocialAutomationEvent(
+  event: Omit<SocialAutomationEvent, 'id' | 'createdAt'>
+): Promise<SocialAutomationEvent> {
+  const db = await getDb();
+  const doc: SocialAutomationEvent = {
+    ...event,
+    id: `EVT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    createdAt: new Date().toISOString(),
+  };
+  await db.collection<SocialAutomationEvent>('social_automation_events').insertOne(doc);
+  return doc;
+}
+
+export async function listUserSocialEvents(userId: string): Promise<SocialAutomationEvent[]> {
+  const db = await getDb();
+  const docs = await db
+    .collection<SocialAutomationEvent>('social_automation_events')
+    .find({ userId })
+    .sort({ createdAt: -1 })
+    .limit(30)
+    .toArray();
+  return docs.map(stripMongoId);
+}
+
 export async function updateConnectionStatusByStaff(input: {
   connectionId: string;
   status: PlatformConnection['status'];

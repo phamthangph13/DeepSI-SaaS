@@ -52,6 +52,26 @@ export function encryptTokenPayload(payload: Record<string, unknown>): Encrypted
   };
 }
 
+export function decryptTokenPayload(bundle?: EncryptedTokenBundle): Record<string, unknown> | null {
+  if (!bundle?.iv || !bundle?.tag || !bundle?.ciphertext) return null;
+  try {
+    const key = getEncryptionKey();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(bundle.iv, 'base64url')
+    );
+    decipher.setAuthTag(Buffer.from(bundle.tag, 'base64url'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(bundle.ciphertext, 'base64url')),
+      decipher.final(),
+    ]);
+    return JSON.parse(decrypted.toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export function resolveProviderKey(platformSlug: string): OAuthProviderKey {
   const s = platformSlug.toLowerCase();
   if (s.includes('facebook') || s.includes('messenger')) return 'facebook';
@@ -82,6 +102,8 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
           'pages_messaging',
           'pages_manage_metadata',
           'pages_read_engagement',
+          'pages_manage_posts',
+          'pages_manage_engagement',
           'business_management',
         ],
         envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
@@ -278,7 +300,7 @@ export function buildAuthorizeUrl(input: {
     } else {
       params.set(
         'scope',
-        'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,business_management'
+        'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management'
       );
       params.set('auth_type', 'rerequest');
     }

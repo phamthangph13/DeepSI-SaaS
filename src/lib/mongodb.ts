@@ -91,6 +91,7 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection('agent_workflows').createIndex({ userId: 1 }, { unique: true }),
     db.collection('agent_workflow_templates').createIndex({ userId: 1, id: 1 }, { unique: true }),
     db.collection('agent_workflow_templates').createIndex({ userId: 1, updatedAt: -1 }),
+    db.collection('social_automation_events').createIndex({ userId: 1, createdAt: -1 }),
     db.collection('policies').createIndex({ slug: 1 }, { unique: true }),
   ]);
 }
