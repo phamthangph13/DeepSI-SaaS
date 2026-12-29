@@ -68,7 +68,7 @@ export async function GET(
   }
 
   const state = crypto.randomBytes(24).toString('hex');
-  const redirectUri = `${origin}/api/workspace/platforms/oauth/${encodeURIComponent(platform.id)}/callback`;
+  const redirectUri = `${origin}/api/workspace/platforms/oauth/callback`;
 
   let codeVerifier: string | undefined;
   let codeChallenge: string | undefined;

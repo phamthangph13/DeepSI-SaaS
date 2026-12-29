@@ -37,7 +37,7 @@ export async function GET(request: Request) {
         oauth: {
           ...oauth,
           startUrl: `/api/workspace/platforms/oauth/${encodeURIComponent(p.id)}`,
-          callbackUrl: `${origin}/api/workspace/platforms/oauth/${encodeURIComponent(p.id)}/callback`,
+          callbackUrl: `${origin}/api/workspace/platforms/oauth/callback`,
         },
       };
     });

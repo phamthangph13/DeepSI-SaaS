@@ -18,17 +18,13 @@ function getAppOrigin(request: Request): string {
   return new URL(request.url).origin;
 }
 
-export async function GET(
-  request: Request,
-  context: { params: Promise<{ platformId: string }> }
-) {
+export async function GET(request: Request) {
   const origin = getAppOrigin(request);
   const auth = await requireApiAuth();
   if (!auth.ok) {
     return NextResponse.redirect(`${origin}/dang-nhap?next=%2Fworkspace%2Fkenh-ket-noi`);
   }
 
-  const { platformId } = await context.params;
   const reqUrl = new URL(request.url);
   const code = reqUrl.searchParams.get('code') || reqUrl.searchParams.get('auth_code') || '';
   const state = reqUrl.searchParams.get('state') || '';
@@ -62,20 +58,16 @@ export async function GET(
     return failRedirect('invalid_state');
   }
 
-  if (
-    saved.state !== state ||
-    saved.platformId !== platformId ||
-    saved.userId !== auth.user.id
-  ) {
+  if (saved.state !== state || !saved.platformId || saved.userId !== auth.user.id) {
     return failRedirect('state_mismatch');
   }
 
   const platforms = await listPlatforms();
-  const platform = platforms.find((p) => p.id === platformId && p.enabled);
+  const platform = platforms.find((p) => p.id === saved.platformId && p.enabled);
   if (!platform) return failRedirect('platform_unavailable');
 
   const descriptor = getPlatformOAuthDescriptor(platform.slug);
-  const redirectUri = `${origin}/api/workspace/platforms/oauth/${encodeURIComponent(platform.id)}/callback`;
+  const redirectUri = `${origin}/api/workspace/platforms/oauth/callback`;
 
   try {
     let accountLabel = `${platform.name} (${auth.user.businessName})`;
@@ -99,7 +91,6 @@ export async function GET(
         return failRedirect('facebook_token_exchange_failed');
       }
 
-      // Retrieve user's managed Facebook Pages via /me/accounts
       const pagesRes = await fetch(
         `https://graph.facebook.com/v21.0/me/accounts?access_token=${encodeURIComponent(tokenJson.access_token)}`
       );
@@ -115,7 +106,6 @@ export async function GET(
           pageAccessToken: firstPage.access_token,
           pagesCount: pagesJson.data.length,
         };
-        // Subscribe app webhooks to receive real-time messages
         const subRes = await fetch(
           `https://graph.facebook.com/v21.0/${encodeURIComponent(firstPage.id)}/subscribed_apps`,
           {
@@ -134,6 +124,32 @@ export async function GET(
       if (typeof tokenJson.expires_in === 'number') {
         tokenExpiresAt = new Date(Date.now() + tokenJson.expires_in * 1000).toISOString();
       }
+    } else if (saved.provider === 'instagram') {
+      const igAppId = process.env.INSTAGRAM_APP_ID || '';
+      const igAppSecret = process.env.INSTAGRAM_APP_SECRET || '';
+      const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: igAppId,
+          client_secret: igAppSecret,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+          code,
+        }),
+      });
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('instagram_token_exchange_failed');
+      }
+      const meRes = await fetch(
+        `https://graph.instagram.com/me?fields=id,username&access_token=${encodeURIComponent(tokenJson.access_token)}`
+      );
+      const meJson = await meRes.json().catch(() => ({}));
+      accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Creator';
+      providerAccountId = String(meJson.id || tokenJson.user_id || '');
+      webhookSubscribed = true;
+      tokenBundle = { accessToken: tokenJson.access_token, userId: providerAccountId };
     } else if (saved.provider === 'zalo') {
       const appId = process.env.ZALO_APP_ID || '';
       const appSecret = process.env.ZALO_APP_SECRET || '';
@@ -155,7 +171,6 @@ export async function GET(
         return failRedirect('zalo_token_exchange_failed');
       }
 
-      // Fetch OA metadata
       const oaRes = await fetch('https://openapi.zalo.me/v2.0/oa/getoa', {
         headers: { access_token: tokenJson.access_token },
       });
