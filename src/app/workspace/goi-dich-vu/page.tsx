@@ -86,7 +86,7 @@ export default function WorkspaceBillingPage() {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-[#334155]">
-            Mở khóa toàn bộ 23+ vị trí AI, kết nối đa nền tảng mở rộng &amp; IT Support 1-1. Chọn
+            Mở khóa toàn bộ đội ngũ CSKH &amp; Sales AI (DeepSI-M1), phối hợp đa kênh &amp; IT Support 1-1. Chọn
             chu kỳ để thanh toán quét mã QR tự động:
           </p>
           <div className="grid grid-cols-2 gap-2">

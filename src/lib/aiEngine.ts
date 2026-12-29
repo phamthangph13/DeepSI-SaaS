@@ -3,37 +3,243 @@ import type { KnowledgeDoc, SaaSUser } from '@/lib/saasStore';
 export interface AIGenerationResult {
   text: string;
   tokensEstimated: number;
-  provider: 'gemini' | 'openai' | 'sop-fallback';
+  provider: 'deepsi-m1' | 'gemini' | 'openai' | 'sop-fallback';
 }
 
 export interface AIGuardrailContext {
   allowedDocIds?: string[] | null;
+  deniedDocIds?: string[] | null;
+  customProfileDocs?: KnowledgeDoc[];
+  useDefaultProfile?: boolean;
   allowedActions?: string[];
   forbiddenRules?: string[];
   customPersonaNote?: string;
 }
 
-function selectPermittedDocs(docs: KnowledgeDoc[], allowedDocIds?: string[] | null): KnowledgeDoc[] {
-  const activeDocs = docs.filter((d) => d.active !== false);
-  if (!Array.isArray(allowedDocIds)) return activeDocs;
-  const allowSet = new Set(allowedDocIds);
-  return activeDocs.filter((d) => allowSet.has(d.id));
+export interface DeepSIMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_call_id?: string;
+  name?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
 }
 
-function buildKnowledgeContext(docs: KnowledgeDoc[], allowedDocIds?: string[] | null): string {
-  const permitted = selectPermittedDocs(docs, allowedDocIds);
+export interface DeepSICompletionResult {
+  ok: boolean;
+  content: string;
+  toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  totalTokens: number;
+  model: string;
+  error?: string;
+}
+
+export function getDeepSIConfig() {
+  return {
+    baseUrl: (process.env.DEEPSI_API_BASE_URL || 'https://service.deepsi.space/v1').replace(/\/$/, ''),
+    apiKey: process.env.DEEPSI_API_KEY?.trim() || '',
+    model: process.env.DEEPSI_MODEL?.trim() || 'deepsi-m1',
+    ocrModel: process.env.DEEPSI_OCR_MODEL?.trim() || 'deepsi-v1',
+  };
+}
+
+/**
+ * Direct caller for DeepSI-M1 (OpenAI Chat Completions + Function Calling).
+ * Always enforces max_tokens >= 2048 because DeepSI-M1 uses internal reasoning tokens.
+ */
+export async function callDeepSIM1(input: {
+  messages: DeepSIMessage[];
+  tools?: Array<{
+    type: 'function';
+    function: { name: string; description: string; parameters: Record<string, unknown> };
+  }>;
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<DeepSICompletionResult> {
+  const { baseUrl, apiKey, model } = getDeepSIConfig();
+  if (!apiKey) {
+    return {
+      ok: false,
+      content: '',
+      toolCalls: [],
+      totalTokens: 0,
+      model,
+      error: 'DEEPSI_API_KEY chưa được cấu hình.',
+    };
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: input.temperature ?? 0.35,
+        max_tokens: Math.max(2048, input.maxTokens ?? 2048),
+        messages: input.messages,
+        ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
+      }),
+    });
+
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        content: '',
+        toolCalls: [],
+        totalTokens: 0,
+        model,
+        error: json?.error?.message || `DeepSI-M1 HTTP ${res.status}`,
+      };
+    }
+
+    const msg = json?.choices?.[0]?.message || {};
+    const content = typeof msg.content === 'string' ? msg.content.trim() : '';
+    const rawToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    const toolCalls = rawToolCalls.map(
+      (tc: { id?: string; function?: { name?: string; arguments?: string } }) => {
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        return {
+          id: tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+          name: tc.function?.name || '',
+          args: parsedArgs,
+        };
+      }
+    );
+
+    const totalTokens =
+      typeof json?.usage?.total_tokens === 'number'
+        ? json.usage.total_tokens
+        : Math.ceil((JSON.stringify(input.messages).length + content.length) / 3);
+
+    return {
+      ok: true,
+      content,
+      toolCalls,
+      totalTokens,
+      model: typeof json?.model === 'string' ? json.model : model,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      content: '',
+      toolCalls: [],
+      totalTokens: 0,
+      model,
+      error: err instanceof Error ? err.message : 'Lỗi kết nối DeepSI-M1.',
+    };
+  }
+}
+
+/**
+ * OCR images / scanned PDFs using DeepSI-V1 (/v1/ocr) with the same dsi_live_ key.
+ */
+export async function extractTextViaDeepSIOcr(input: {
+  dataUrl: string;
+}): Promise<{ ok: boolean; text: string; tokensUsed: number; error?: string }> {
+  const { baseUrl, apiKey, ocrModel } = getDeepSIConfig();
+  if (!apiKey) {
+    return { ok: false, text: '', tokensUsed: 0, error: 'Thiếu DEEPSI_API_KEY cho OCR.' };
+  }
+  try {
+    const res = await fetch(`${baseUrl}/ocr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: ocrModel,
+        input: [{ type: 'image_url', url: input.dataUrl }],
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        text: '',
+        tokensUsed: 0,
+        error: json?.error?.message || `DeepSI-V1 OCR HTTP ${res.status}`,
+      };
+    }
+    const text =
+      (typeof json?.text === 'string' && json.text) ||
+      (typeof json?.output_text === 'string' && json.output_text) ||
+      (typeof json?.choices?.[0]?.message?.content === 'string' &&
+        json.choices[0].message.content) ||
+      (Array.isArray(json?.pages)
+        ? json.pages
+            .map((p: { markdown?: string; text?: string }) => p.markdown || p.text || '')
+            .join('\n\n')
+        : '');
+    const tokensUsed = typeof json?.usage?.total_tokens === 'number' ? json.usage.total_tokens : 400;
+    return { ok: Boolean(text.trim()), text: text.trim(), tokensUsed };
+  } catch (err) {
+    return {
+      ok: false,
+      text: '',
+      tokensUsed: 0,
+      error: err instanceof Error ? err.message : 'Lỗi OCR DeepSI-V1.',
+    };
+  }
+}
+
+/**
+ * Strict Document RBAC filter: Deny Always Wins!
+ * Filters out agent-custom docs from general knowledge context unless explicitly selected,
+ * and ALWAYS removes any doc listed in deniedDocIds.
+ */
+export function selectPermittedDocs(
+  docs: KnowledgeDoc[],
+  allowedDocIds?: string[] | null,
+  deniedDocIds?: string[] | null
+): KnowledgeDoc[] {
+  const denySet = new Set(Array.isArray(deniedDocIds) ? deniedDocIds : []);
+  const activeKnowledgeDocs = docs.filter(
+    (d) => d.active !== false && d.kind !== 'agent-custom' && !denySet.has(d.id)
+  );
+  if (!Array.isArray(allowedDocIds)) return activeKnowledgeDocs;
+  const allowSet = new Set(allowedDocIds);
+  return activeKnowledgeDocs.filter((d) => allowSet.has(d.id));
+}
+
+export function buildKnowledgeContext(
+  docs: KnowledgeDoc[],
+  allowedDocIds?: string[] | null,
+  deniedDocIds?: string[] | null
+): string {
+  const permitted = selectPermittedDocs(docs, allowedDocIds, deniedDocIds);
   if (permitted.length === 0) {
     return 'Chưa có tài liệu SOP nào được cấp quyền đọc trong phạm vi này.';
   }
   return permitted
-    .slice(0, 8)
-    .map((d) => `[${d.category.toUpperCase()}] ${d.title}:\n${d.content.slice(0, 1500)}`)
+    .slice(0, 12)
+    .map((d) => `[${d.category.toUpperCase()}] ${d.title}:\n${d.content.slice(0, 2200)}`)
     .join('\n\n---\n\n');
 }
 
-function buildGuardrailInstructions(guardrails?: AIGuardrailContext): string {
+export function buildGuardrailInstructions(guardrails?: AIGuardrailContext): string {
   if (!guardrails) return '';
   const blocks: string[] = [];
+
+  if (guardrails.customProfileDocs && guardrails.customProfileDocs.length > 0) {
+    blocks.push(
+      `=== HỒ SƠ CUSTOM NHÂN SỰ (.MD DO KHÁCH HÀNG TÙY CHỈNH) ===\n${guardrails.customProfileDocs
+        .map((d) => `### ${d.title}\n${d.content.slice(0, 2500)}`)
+        .join('\n\n')}`
+    );
+  }
   if (guardrails.allowedActions && guardrails.allowedActions.length > 0) {
     blocks.push(
       `=== PHẠM VI ĐƯỢC PHÉP THỰC HIỆN ===\n${guardrails.allowedActions.map((a) => `- ${a}`).join('\n')}`
@@ -98,6 +304,47 @@ async function callOpenAI(systemPrompt: string, userPrompt: string): Promise<str
   return typeof text === 'string' && text.trim() ? text.trim() : null;
 }
 
+async function runPrimaryThenFallback(
+  systemPrompt: string,
+  userPrompt: string
+): Promise<AIGenerationResult | null> {
+  // 1. Primary: DeepSI-M1
+  const m1 = await callDeepSIM1({
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  });
+  if (m1.ok && m1.content) {
+    return {
+      text: m1.content,
+      tokensEstimated: m1.totalTokens,
+      provider: 'deepsi-m1',
+    };
+  }
+
+  // 2. Fallback: Gemini / OpenAI if configured
+  const geminiReply = await callGemini(systemPrompt, userPrompt);
+  if (geminiReply) {
+    return {
+      text: geminiReply,
+      tokensEstimated: Math.ceil((systemPrompt.length + geminiReply.length) / 3),
+      provider: 'gemini',
+    };
+  }
+
+  const openaiReply = await callOpenAI(systemPrompt, userPrompt);
+  if (openaiReply) {
+    return {
+      text: openaiReply,
+      tokensEstimated: Math.ceil((systemPrompt.length + openaiReply.length) / 3),
+      provider: 'openai',
+    };
+  }
+
+  return null;
+}
+
 export async function generateCustomerReply(input: {
   user: SaaSUser;
   incomingText: string;
@@ -107,15 +354,17 @@ export async function generateCustomerReply(input: {
 }): Promise<AIGenerationResult> {
   const sopContext = buildKnowledgeContext(
     input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
+    input.guardrails?.allowedDocIds,
+    input.guardrails?.deniedDocIds
   );
   const guardrailBlock = buildGuardrailInstructions(input.guardrails);
   const systemPrompt = [
-    `Bạn là nhân sự AI trực ca 24/7 của doanh nghiệp "${input.user.businessName}" trên kênh ${input.channelName}.`,
-    'Trả lời khách hàng bằng tiếng Việt tự nhiên, lịch sự, ngắn gọn (tối đa 3-4 câu), đúng theo tài liệu SOP bên dưới.',
-    'Nếu khách hỏi thông tin không có trong tài liệu hoặc nằm trong danh sách KHÔNG ĐƯỢC PHÉP, hãy xin SĐT/Zalo để quản lý hỗ trợ trực tiếp — tuyệt đối không bịa giá hay vượt quyền.',
+    input.guardrails?.useDefaultProfile === false
+      ? `Bạn là nhân sự AI CSKH & Sales của doanh nghiệp "${input.user.businessName}" trên kênh ${input.channelName}. Tuân thủ 100% Hồ sơ Custom bên dưới.`
+      : `Bạn là nhân sự AI CSKH & Sales trực ca 24/7 của doanh nghiệp "${input.user.businessName}" trên kênh ${input.channelName}. Trả lời khách hàng bằng tiếng Việt tự nhiên, lịch sự, ngắn gọn (tối đa 3-4 câu), bám sát tài liệu SOP được cấp quyền.`,
+    'Nếu khách hỏi thông tin không có trong tài liệu được cấp quyền hoặc nằm trong danh sách KHÔNG ĐƯỢC PHÉP, hãy xin SĐT/Zalo để quản lý hỗ trợ — tuyệt đối không bịa giá hay vượt quyền.',
     input.isComment
-      ? 'Đây là bình luận công khai dưới bài viết Fanpage: hãy trả lời ngắn gọn, thân thiện và mời khách nhắn tin (inbox) để nhận báo giá chi tiết.'
+      ? 'Đây là bình luận công khai dưới bài viết: trả lời ngắn gọn, thân thiện và mời khách nhắn tin (inbox) để nhận báo giá chi tiết.'
       : '',
     guardrailBlock,
     `\n=== TÀI LIỆU SOP ĐƯỢC CẤP QUYỀN ===\n${sopContext}`,
@@ -123,32 +372,18 @@ export async function generateCustomerReply(input: {
     .filter(Boolean)
     .join('\n');
 
-  const geminiReply = await callGemini(systemPrompt, input.incomingText);
-  if (geminiReply) {
-    return {
-      text: geminiReply,
-      tokensEstimated: Math.ceil((systemPrompt.length + geminiReply.length) / 3),
-      provider: 'gemini',
-    };
-  }
-
-  const openaiReply = await callOpenAI(systemPrompt, input.incomingText);
-  if (openaiReply) {
-    return {
-      text: openaiReply,
-      tokensEstimated: Math.ceil((systemPrompt.length + openaiReply.length) / 3),
-      provider: 'openai',
-    };
-  }
+  const generated = await runPrimaryThenFallback(systemPrompt, input.incomingText);
+  if (generated) return generated;
 
   const permittedDocs = selectPermittedDocs(
     input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
+    input.guardrails?.allowedDocIds,
+    input.guardrails?.deniedDocIds
   );
   const snippet = permittedDocs[0]?.content?.slice(0, 180);
   const fallbackText = snippet
     ? `Chào bạn, cảm ơn bạn đã nhắn tin cho ${input.user.businessName}! ${snippet}... Bạn vui lòng để lại SĐT hoặc nhu cầu cụ thể để bên mình hỗ trợ ngay nhé.`
-    : `Chào bạn, cảm ơn bạn đã liên hệ ${input.user.businessName}! Nhân sự trực 24/7 đã tiếp nhận tin nhắn của bạn. Bạn vui lòng để lại SĐT hoặc sản phẩm quan tâm để bên mình báo giá chi tiết ngay nhé.`;
+    : `Chào bạn, cảm ơn bạn đã liên hệ ${input.user.businessName}! Đội ngũ CSKH 24/7 đã tiếp nhận tin nhắn của bạn. Bạn vui lòng để lại SĐT hoặc sản phẩm quan tâm để bên mình báo giá chi tiết ngay nhé.`;
 
   return {
     text: fallbackText,
@@ -165,47 +400,33 @@ export async function generateFacebookPostDraft(input: {
 }): Promise<AIGenerationResult> {
   const sopContext = buildKnowledgeContext(
     input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
+    input.guardrails?.allowedDocIds,
+    input.guardrails?.deniedDocIds
   );
   const guardrailBlock = buildGuardrailInstructions(input.guardrails);
   const systemPrompt = [
-    `Bạn là Chuyên viên Marketing AI của "${input.user.businessName}".`,
-    'Hãy viết 1 bài đăng Facebook Fanpage hấp dẫn bằng tiếng Việt dựa trên tài liệu doanh nghiệp bên dưới.',
-    'Cấu trúc rõ ràng: 1 câu mở đầu thu hút, 3-4 gạch đầu dòng giá trị chính, 1 lời kêu gọi nhắn tin (CTA) và 3-4 hashtag phù hợp. Không dùng markdown ** phức tạp.',
+    `Bạn là Chuyên viên Bán hàng & CSKH AI của "${input.user.businessName}".`,
+    'Hãy viết 1 bài đăng giới thiệu sản phẩm/ưu đãi hấp dẫn bằng tiếng Việt dựa trên tài liệu được cấp quyền bên dưới.',
+    'Cấu trúc gọn: 1 câu mở đầu thu hút, 3-4 gạch đầu dòng giá trị, 1 CTA mời nhắn tin và 3-4 hashtag. Không dùng markdown ** phức tạp.',
     input.tone ? `Giọng điệu mong muốn: ${input.tone}.` : '',
     guardrailBlock,
-    `\n=== TÀI LIỆU DOANH NGHIỆP ĐƯỢC CẤP QUYỀN ===\n${sopContext}`,
+    `\n=== TÀI LIỆU ĐƯỢC CẤP QUYỀN ===\n${sopContext}`,
   ]
     .filter(Boolean)
     .join('\n');
 
-  const userPrompt = `Chủ đề bài viết cần đăng lên Fanpage: ${input.topic}`;
-
-  const geminiText = await callGemini(systemPrompt, userPrompt);
-  if (geminiText) {
-    return {
-      text: geminiText,
-      tokensEstimated: Math.ceil((systemPrompt.length + geminiText.length) / 3),
-      provider: 'gemini',
-    };
-  }
-
-  const openaiText = await callOpenAI(systemPrompt, userPrompt);
-  if (openaiText) {
-    return {
-      text: openaiText,
-      tokensEstimated: Math.ceil((systemPrompt.length + openaiText.length) / 3),
-      provider: 'openai',
-    };
-  }
+  const userPrompt = `Chủ đề bài viết cần đăng: ${input.topic}`;
+  const generated = await runPrimaryThenFallback(systemPrompt, userPrompt);
+  if (generated) return generated;
 
   const permittedDocs = selectPermittedDocs(
     input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
+    input.guardrails?.allowedDocIds,
+    input.guardrails?.deniedDocIds
   );
   const docHint =
     permittedDocs[0]?.content?.slice(0, 220) || 'Dịch vụ chuyên nghiệp, hỗ trợ tận tâm 24/7.';
-  const fallbackPost = `${input.topic}\n\n${input.user.businessName} mang đến giải pháp tối ưu cho bạn:\n- ${docHint}\n- Tư vấn trực tiếp 24/7, phản hồi nhanh chóng.\n- Đặt lịch & báo giá minh bạch ngay qua tin nhắn.\n\nNhắn tin trực tiếp cho Fanpage ngay hôm nay để được hỗ trợ nhanh nhất!\n#${input.user.businessName.replace(/\s+/g, '')} #TuVan247`;
+  const fallbackPost = `${input.topic}\n\n${input.user.businessName} mang đến giải pháp tối ưu cho bạn:\n- ${docHint}\n- Tư vấn trực tiếp 24/7, phản hồi nhanh chóng.\n- Đặt lịch & báo giá minh bạch ngay qua tin nhắn.\n\nNhắn tin trực tiếp ngay hôm nay để được hỗ trợ nhanh nhất!\n#${input.user.businessName.replace(/\s+/g, '')} #TuVan247`;
 
   return {
     text: fallbackPost,
@@ -224,7 +445,8 @@ export async function generateScheduledTaskOutput(input: {
 }): Promise<AIGenerationResult> {
   const sopContext = buildKnowledgeContext(
     input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
+    input.guardrails?.allowedDocIds,
+    input.guardrails?.deniedDocIds
   );
   const guardrailBlock = buildGuardrailInstructions(input.guardrails);
   const systemPrompt = [
@@ -237,38 +459,12 @@ export async function generateScheduledTaskOutput(input: {
     .join('\n');
 
   const userPrompt = `Tác vụ định kỳ: ${input.taskTitle}\nYêu cầu chi tiết: ${input.taskPrompt}`;
-
-  const geminiText = await callGemini(systemPrompt, userPrompt);
-  if (geminiText) {
-    return {
-      text: geminiText,
-      tokensEstimated: Math.ceil((systemPrompt.length + geminiText.length) / 3),
-      provider: 'gemini',
-    };
-  }
-
-  const openaiText = await callOpenAI(systemPrompt, userPrompt);
-  if (openaiText) {
-    return {
-      text: openaiText,
-      tokensEstimated: Math.ceil((systemPrompt.length + openaiText.length) / 3),
-      provider: 'openai',
-    };
-  }
-
-  const permittedDocs = selectPermittedDocs(
-    input.user.knowledgeDocs,
-    input.guardrails?.allowedDocIds
-  );
-  const docSummary =
-    permittedDocs.length > 0
-      ? `Đã tham chiếu ${permittedDocs.length} tài liệu SOP được cấp quyền (${permittedDocs.map((d) => d.title).slice(0, 3).join(', ')}).`
-      : 'Chưa có tài liệu SOP nào được gắn cho tác vụ này.';
-  const fallback = `[${input.agentTitle} · ${input.taskTitle}]\nKênh áp dụng: ${input.channelName}\n- Nội dung thực thi: ${input.taskPrompt}\n- Cơ sở dữ liệu: ${docSummary}\n- Trạng thái: Đã tổng hợp xong kết quả theo lịch hẹn.`;
+  const generated = await runPrimaryThenFallback(systemPrompt, userPrompt);
+  if (generated) return generated;
 
   return {
-    text: fallback,
-    tokensEstimated: 200,
+    text: `[Báo cáo tự động · ${input.agentTitle}] Đã hoàn tất tác vụ "${input.taskTitle}" trên kênh ${input.channelName}.`,
+    tokensEstimated: 150,
     provider: 'sop-fallback',
   };
 }

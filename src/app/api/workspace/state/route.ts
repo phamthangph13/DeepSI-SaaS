@@ -63,6 +63,11 @@ export async function PATCH(request: Request) {
       const title = typeof body.title === 'string' ? body.title.trim() : '';
       const content = typeof body.content === 'string' ? body.content.trim() : '';
       const category = body.category as KnowledgeDoc['category'];
+      const kind: KnowledgeDoc['kind'] =
+        body.kind === 'agent-custom' ? 'agent-custom' : 'knowledge';
+      const targetAgentIds = Array.isArray(body.targetAgentIds)
+        ? body.targetAgentIds.map(String).slice(0, 20)
+        : undefined;
 
       if (title.length < 2 || content.length < 10) {
         return NextResponse.json(
@@ -74,10 +79,12 @@ export async function PATCH(request: Request) {
       const newDoc: KnowledgeDoc = {
         id: `doc_${crypto.randomUUID().slice(0, 8)}`,
         title,
-        category: category || 'khac',
+        kind,
+        category: category || (kind === 'agent-custom' ? 'sop-noi-quy' : 'khac'),
         content,
         active: body.active !== false,
-        fileType: 'manual',
+        targetAgentIds,
+        fileType: kind === 'agent-custom' ? 'md' : 'manual',
         fileSizeBytes: Buffer.byteLength(content, 'utf8'),
         updatedAt: new Date().toISOString(),
       };
@@ -87,6 +94,33 @@ export async function PATCH(request: Request) {
         knowledgeDocs: [newDoc, ...u.knowledgeDocs],
       }));
 
+      return NextResponse.json({ ok: true, doc: newDoc, user: updated ? sanitizeUser(updated) : null });
+    }
+
+    if (action === 'update-doc') {
+      const docId = typeof body.docId === 'string' ? body.docId : '';
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const content = typeof body.content === 'string' ? body.content.trim() : '';
+      if (!docId || title.length < 2 || content.length < 10) {
+        return NextResponse.json({ error: 'Thiếu dữ liệu cập nhật tài liệu.' }, { status: 400 });
+      }
+      const updated = await updateUser(user.id, (u) => ({
+        ...u,
+        knowledgeDocs: u.knowledgeDocs.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                title,
+                content,
+                targetAgentIds: Array.isArray(body.targetAgentIds)
+                  ? body.targetAgentIds.map(String).slice(0, 20)
+                  : d.targetAgentIds,
+                fileSizeBytes: Buffer.byteLength(content, 'utf8'),
+                updatedAt: new Date().toISOString(),
+              }
+            : d
+        ),
+      }));
       return NextResponse.json({ ok: true, user: updated ? sanitizeUser(updated) : null });
     }
 

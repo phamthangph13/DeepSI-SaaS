@@ -10,7 +10,7 @@ import { decryptTokenPayload, encryptTokenPayload } from '@/lib/platformOAuth';
 import { generateCustomerReply } from '@/lib/aiEngine';
 import { getDb } from '@/lib/mongodb';
 import { callTikTokShopApi, fetchTikTokAuthorizedShops } from '@/lib/tiktokShopApi';
-import { callZaloOaApi, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
+import { callZaloOaApi, listStoredZaloMessages, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
 import {
   fetchTelegramFileBinary,
   listTelegramMessages,
@@ -1340,11 +1340,80 @@ export async function GET(
     });
 
     if (!recentRes.ok) {
+      // Fallback to stored Zalo Webhook conversations when Vercel US hits -501
+      const storedMsgs = await listStoredZaloMessages({
+        userId: auth.user.id,
+        connectionId: conn.id,
+        limit: 120,
+      });
+      const byCust = new Map<
+        string,
+        {
+          id: string;
+          customerId: string;
+          customerName: string;
+          snippet: string;
+          updatedAt: string;
+          messages: Array<{
+            id: string;
+            text: string;
+            attachments: MediaAttachment[];
+            fromName: string;
+            fromId: string;
+            isPage: boolean;
+            createdAt: string;
+          }>;
+        }
+      >();
+      for (const m of storedMsgs) {
+        const atts: MediaAttachment[] = m.attachmentUrl
+          ? [
+              {
+                id: `${m.id}-att`,
+                kind:
+                  m.attachmentType === 'image' || m.attachmentType === 'sticker'
+                    ? 'image'
+                    : m.attachmentType === 'video'
+                      ? 'video'
+                      : classifyMimeKind(undefined, m.attachmentUrl),
+                url: m.attachmentUrl,
+                name: m.attachmentType || 'Đính kèm Zalo',
+              },
+            ]
+          : [];
+        const msgObj = {
+          id: m.id,
+          text: m.text,
+          attachments: atts,
+          fromName: m.isPage ? conn.accountLabel : m.customerName,
+          fromId: m.isPage ? conn.providerAccountId || 'oa' : m.customerId,
+          isPage: m.isPage,
+          createdAt: m.createdAt,
+        };
+        const ex = byCust.get(m.customerId);
+        if (ex) ex.messages.push(msgObj);
+        else
+          byCust.set(m.customerId, {
+            id: m.customerId,
+            customerId: m.customerId,
+            customerName: m.customerName,
+            snippet: m.text || '[Đính kèm Zalo]',
+            updatedAt: m.createdAt,
+            messages: [msgObj],
+          });
+      }
+      const fallbackConvs = Array.from(byCust.values()).map((c) => ({
+        ...c,
+        messages: c.messages.reverse(),
+      }));
       return NextResponse.json({
         ok: true,
         family,
-        apiError: `Zalo OA API (${recentRes.errorCode}): ${recentRes.message}`,
-        conversations: [],
+        notice:
+          recentRes.errorCode === -501
+            ? 'Zalo API giới hạn IP nước ngoài (-501) khi đọc lịch sử cũ — đang hiển thị trực tiếp hội thoại đồng bộ từ Zalo Webhook 24/7 (cấu hình ZALO_API_BASE_URL qua Proxy VN để đọc thêm lịch sử cũ).'
+            : `Zalo OA API (${recentRes.errorCode}): ${recentRes.message}`,
+        conversations: fallbackConvs,
       });
     }
 

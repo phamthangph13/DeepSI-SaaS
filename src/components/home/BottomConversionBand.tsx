@@ -6,7 +6,7 @@ import { useAuthModal } from '@/components/auth/AuthModalContext';
 import { trackEvent } from '@/lib/tracking';
 
 const RESOURCE_LINKS = [
-  { label: 'Danh bạ 23+ vị trí Nhân sự AI', href: '/nhan-su-ai' },
+  { label: 'Đội ngũ CSKH & Sales AI 24/7', href: '/nhan-su-ai' },
   { label: 'Đặt IT dựng vị trí AI thiết kế riêng', href: '/trien-khai?type=custom-role' },
   { label: 'Chính sách Fair Use (Mythos)', href: '/chinh-sach/fair-use' },
   { label: 'Bảo mật & Phân quyền dữ liệu HR/CRM', href: '/chinh-sach/bao-mat' },

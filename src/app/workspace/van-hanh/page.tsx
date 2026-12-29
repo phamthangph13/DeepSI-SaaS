@@ -29,6 +29,7 @@ import {
   TemplateScopeModal,
   type TemplateScopePayload,
 } from '@/components/workspace/TemplateScopeModal';
+import { AgenticWorkflowSimulator } from '@/components/workspace/AgenticWorkflowSimulator';
 import type {
   AgentWorkflowTemplate,
   DynamicAgentRole,
@@ -38,7 +39,7 @@ import type {
 
 export default function WorkspaceRunTemplatesPage() {
   const { user } = useWorkspace();
-  const [activeTab, setActiveTab] = useState<'templates' | 'social'>('templates');
+  const [activeTab, setActiveTab] = useState<'templates' | 'simulator' | 'social'>('templates');
   const [scopeEditingTpl, setScopeEditingTpl] = useState<AgentWorkflowTemplate | null>(null);
   const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
   const [agents, setAgents] = useState<DynamicAgentRole[]>([]);
@@ -310,7 +311,7 @@ export default function WorkspaceRunTemplatesPage() {
       </div>
 
       {/* Segmented View Switcher */}
-      <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-1 gap-1">
+      <div className="inline-flex flex-wrap rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-1 gap-1">
         <button
           type="button"
           onClick={() => setActiveTab('templates')}
@@ -321,6 +322,17 @@ export default function WorkspaceRunTemplatesPage() {
           }`}
         >
           Template phối hợp ({runningCount}/{templates.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('simulator')}
+          className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'simulator'
+              ? 'bg-[#0284C7] text-white'
+              : 'text-[#475569] hover:text-[#0F172A]'
+          }`}
+        >
+          Mô phỏng Agentic (DeepSI-M1)
         </button>
         <button
           type="button"
@@ -349,7 +361,9 @@ export default function WorkspaceRunTemplatesPage() {
         </div>
       )}
 
-      {activeTab === 'social' ? (
+      {activeTab === 'simulator' ? (
+        <AgenticWorkflowSimulator templates={templates} connections={connections} />
+      ) : activeTab === 'social' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left: AI Auto-Post Composer */}
           <div className="lg:col-span-6 rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-4">

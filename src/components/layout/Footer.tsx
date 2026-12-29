@@ -22,7 +22,7 @@ export function Footer() {
             <ul className="space-y-2 text-sm text-[#475569]">
               <li>
                 <Link href="/nhan-su-ai" className="hover:text-[#0284C7] transition-colors">
-                  Danh bạ 23+ vị trí AI
+                  Đội ngũ CSKH &amp; Sales AI
                 </Link>
               </li>
               <li>

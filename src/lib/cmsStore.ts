@@ -14,6 +14,8 @@ import {
   type ApprovalMode,
   type OperatingSchedule,
   type PlatformDataPolicy,
+  type WorkflowAgentNodeConfig,
+  type WorkflowEdgeCondition,
 } from '@/lib/governance';
 
 export interface PlatformItem {
@@ -65,6 +67,7 @@ export interface WorkflowNode {
   refId: string;
   x: number;
   y: number;
+  nodeConfig?: WorkflowAgentNodeConfig;
 }
 
 export interface WorkflowEdge {
@@ -73,6 +76,9 @@ export interface WorkflowEdge {
   toNodeId: string;
   trigger: string;
   note?: string;
+  matchMode?: 'any' | 'all';
+  priority?: number;
+  conditions?: WorkflowEdgeCondition[];
 }
 
 export interface AgentWorkflowDoc {
@@ -695,6 +701,15 @@ export async function upsertAgentPolicy(input: {
           }))
       : current.forbiddenRules,
     autonomyMode: input.policy.autonomyMode || current.autonomyMode,
+    useDefaultProfile:
+      typeof input.policy.useDefaultProfile === 'boolean'
+        ? input.policy.useDefaultProfile
+        : current.useDefaultProfile ?? true,
+    customProfileDocIds: Array.isArray(input.policy.customProfileDocIds)
+      ? input.policy.customProfileDocIds
+          .filter((x): x is string => typeof x === 'string')
+          .slice(0, 30)
+      : current.customProfileDocIds || [],
     customPersonaNote:
       typeof input.policy.customPersonaNote === 'string'
         ? input.policy.customPersonaNote.slice(0, 1000)
@@ -704,6 +719,24 @@ export async function upsertAgentPolicy(input: {
     allowedDocIds: Array.isArray(input.policy.allowedDocIds)
       ? input.policy.allowedDocIds.filter((x): x is string => typeof x === 'string').slice(0, 100)
       : current.allowedDocIds,
+    deniedDocIds: Array.isArray(input.policy.deniedDocIds)
+      ? input.policy.deniedDocIds.filter((x): x is string => typeof x === 'string').slice(0, 100)
+      : current.deniedDocIds || [],
+    channelDocOverrides:
+      input.policy.channelDocOverrides && typeof input.policy.channelDocOverrides === 'object'
+        ? input.policy.channelDocOverrides
+        : current.channelDocOverrides || {},
+    enabledToolKeys: Array.isArray(input.policy.enabledToolKeys)
+      ? input.policy.enabledToolKeys.filter((x): x is string => typeof x === 'string').slice(0, 60)
+      : current.enabledToolKeys,
+    toolExecutionModes:
+      input.policy.toolExecutionModes && typeof input.policy.toolExecutionModes === 'object'
+        ? input.policy.toolExecutionModes
+        : current.toolExecutionModes || {},
+    toolAssetBindings:
+      input.policy.toolAssetBindings && typeof input.policy.toolAssetBindings === 'object'
+        ? input.policy.toolAssetBindings
+        : current.toolAssetBindings || {},
     sensitiveAccess: input.policy.sensitiveAccess || current.sensitiveAccess,
     updatedAt: now,
   };

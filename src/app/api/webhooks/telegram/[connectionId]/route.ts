@@ -2,16 +2,14 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   findActiveTemplateForConnection,
-  getAgentPolicy,
   getStoredConnectionWithTokens,
-  listAgentRoles,
   recordSocialAutomationEvent,
 } from '@/lib/cmsStore';
 import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { getAppOrigin } from '@/lib/platformOAuthCallback';
 import { isWithinOperatingSchedule } from '@/lib/governance';
-import { generateCustomerReply, type AIGuardrailContext } from '@/lib/aiEngine';
+import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
 import {
   sendTelegramMessage,
   storeTelegramMessage,
@@ -216,59 +214,21 @@ export async function POST(
       return NextResponse.json({ ok: true, blocked: 'outside_schedule' });
     }
 
-    const allRoles = await listAgentRoles();
-    const templateAgentIds = activeTemplate
-      ? activeTemplate.nodes.filter((n) => n.kind === 'agent').map((n) => n.refId)
-      : [];
-    const candidateAgentIds =
-      templateAgentIds.length > 0 ? templateAgentIds : conn.assignedAgentIds;
-    const primaryAgentId =
-      candidateAgentIds.find((id) => user.activeAgentIds.includes(id)) || candidateAgentIds[0];
-    const primaryRole = primaryAgentId
-      ? allRoles.find((r) => r.id === primaryAgentId)
-      : undefined;
-    const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
-
-    let allowedDocIds: string[] | null = null;
-    if (activeTemplate && activeTemplate.docScopeMode === 'selected') {
-      allowedDocIds = activeTemplate.allowedDocIds || [];
-    } else {
-      const chDocs =
-        conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
-      const agDocs =
-        agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
-      allowedDocIds =
-        chDocs && agDocs
-          ? chDocs.filter((id) => agDocs.includes(id))
-          : chDocs ?? agDocs ?? null;
-    }
-
-    const guardrails: AIGuardrailContext = {
-      allowedDocIds,
-      allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
-      forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-      customPersonaNote: [
-        activeTemplate ? `Đang chạy theo kịch bản: "${activeTemplate.name}".` : '',
-        agentPolicy?.customPersonaNote || '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    };
-
     const incomingSummary =
       text || `[Khách hàng gửi ${attachments.map((a) => a.name).join(', ')}]`;
-    const aiReply = await generateCustomerReply({
+    const orch = await runAgenticWorkflow({
       user,
+      connection: conn,
       incomingText: incomingSummary,
-      channelName: `Telegram (${conn.accountLabel})`,
       isComment: false,
-      guardrails,
+      templateOverride: activeTemplate,
+      dryRun: false,
     });
 
     const sent = await sendTelegramMessage({
       botToken,
       chatId,
-      text: aiReply.text,
+      text: orch.replyText,
     });
 
     if (sent.ok) {
@@ -282,7 +242,7 @@ export async function POST(
         fromId: String(tokens.botId || 'bot'),
         fromName: conn.accountLabel,
         isBot: true,
-        text: aiReply.text,
+        text: orch.replyText,
         attachments: [],
         createdAt: new Date().toISOString(),
       });
@@ -291,13 +251,13 @@ export async function POST(
     await recordSocialAutomationEvent({
       userId: user.id,
       connectionId: conn.id,
-      agentId: primaryAgentId,
+      agentId: orch.finalAgentId,
       platformName: conn.accountLabel,
       kind: 'messenger_reply',
       incomingText: incomingSummary,
-      outputText: aiReply.text,
+      outputText: orch.replyText,
       externalId: sent.result?.message_id ? String(sent.result.message_id) : undefined,
-      provider: aiReply.provider,
+      provider: orch.provider,
       status: sent.ok ? 'success' : 'failed',
       errorMessage: sent.ok ? undefined : sent.description,
     });

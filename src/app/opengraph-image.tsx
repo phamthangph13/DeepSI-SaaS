@@ -44,7 +44,7 @@ export default function OpenGraphImage() {
             Tuyển đúng vị trí bạn thiếu. Không phải trả lương trực ca.
           </div>
           <div style={{ fontSize: '26px', color: '#475569', lineHeight: 1.4 }}>
-            Thư viện 23+ vị trí nhân sự AI vận hành 24/7 · Free 1B Token/tháng · Mythos Không giới hạn
+            Đội ngũ Nhân sự CSKH & Sales AI chạy 24/7 trên DeepSI-M1 · Free 1B Token/tháng · Mythos Không giới hạn
           </div>
         </div>
 

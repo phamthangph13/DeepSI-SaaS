@@ -59,8 +59,8 @@ export const OFFICE_AGENTS: OfficeAgentDef[] = [
     facing: 'right',
   },
   {
-    id: 'AG-13',
-    shortName: 'Lọc CV',
+    id: 'AG-02',
+    shortName: 'Chốt đơn',
     shirt: '#F97316',
     shirtShade: '#C2410C',
     hair: '#0F172A',
@@ -71,10 +71,10 @@ export const OFFICE_AGENTS: OfficeAgentDef[] = [
     homeY: 84,
     facing: 'left',
   },
-  // Room 3 (Right: Họp, Kho & Điều hành, x: 300..448)
+  // Room 3 (Right: Đặt lịch & Chăm sóc sau bán, x: 300..448)
   {
-    id: 'AG-15',
-    shortName: 'Lịch ca',
+    id: 'AG-04',
+    shortName: 'Đặt lịch',
     shirt: '#0284C7',
     shirtShade: '#0369A1',
     hair: '#0F172A',
@@ -86,8 +86,8 @@ export const OFFICE_AGENTS: OfficeAgentDef[] = [
     facing: 'right',
   },
   {
-    id: 'AG-19',
-    shortName: 'Kho & Nợ',
+    id: 'AG-03',
+    shortName: 'Sau bán',
     shirt: '#0F172A',
     shirtShade: '#334155',
     hair: '#D97706',
@@ -111,9 +111,9 @@ export const HANDOFF_SPOTS: Record<
   'AG-01': { x: 46, y: 64, facing: 'up' },
   'AG-10': { x: 106, y: 64, facing: 'up' },
   'AG-07': { x: 186, y: 84, facing: 'right' },
-  'AG-13': { x: 256, y: 84, facing: 'left' },
-  'AG-15': { x: 342, y: 76, facing: 'right' },
-  'AG-19': { x: 396, y: 76, facing: 'left' },
+  'AG-02': { x: 256, y: 84, facing: 'left' },
+  'AG-04': { x: 342, y: 76, facing: 'right' },
+  'AG-03': { x: 396, y: 76, facing: 'left' },
   MEETING_TABLE: { x: 369, y: 96, facing: 'up' },
   RECEPTION: { x: 406, y: 120, facing: 'down' },
 };

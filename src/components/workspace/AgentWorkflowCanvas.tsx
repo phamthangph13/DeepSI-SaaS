@@ -40,40 +40,33 @@ import {
   TemplateScopeModal,
   type TemplateScopePayload,
 } from '@/components/workspace/TemplateScopeModal';
+import { WorkflowNodeInspector } from '@/components/workspace/WorkflowNodeInspector';
+import { WorkflowConditionEditor } from '@/components/workspace/WorkflowConditionEditor';
 
 const NODE_W = 212;
-const NODE_H = 82;
-
-const TRIGGER_PRESETS = [
-  'Khi có tin nhắn mới',
-  'Khi khách để lại SĐT',
-  'Chưa chốt sau 2 giờ',
-  'Khi tạo đơn nháp',
-  'Tồn kho chạm ngưỡng',
-  'Báo cáo 21:00',
-];
+const NODE_H = 88;
 
 const STARTER_BLUEPRINTS = [
   {
     id: 'sales-night',
-    label: 'Bán hàng đêm',
-    desc: 'Kênh chat → CSKH/Sales → Dữ liệu + Marketing',
-    departments: ['sales-cskh', 'data', 'marketing'] as const,
-    triggers: ['Khi khách để lại SĐT', 'Chưa chốt sau 2 giờ', 'Báo cáo 21:00'],
+    label: 'Shop Online 24/7',
+    desc: 'Kênh chat → Trực chat → Chốt đơn → Ghi CRM Sheets',
+    agentIds: ['AG-01', 'AG-02', 'AG-10'] as const,
+    triggers: ['Khách xin chiết khấu / mua sỉ', 'Khách để lại SĐT / địa chỉ chốt đơn'],
   },
   {
-    id: 'hr-ops',
-    label: 'Tuyển dụng HR',
-    desc: 'Kênh hồ sơ → Nhân sự HR nối tiếp nhau',
-    departments: ['hr', 'hr', 'hr'] as const,
-    triggers: ['Ứng viên nhận việc', 'Xếp lịch ca tuần đầu'],
+    id: 'booking-spa',
+    label: 'Đặt lịch & Bám lead',
+    desc: 'Kênh chat → Trực chat → Đặt lịch hẹn → Bám đuổi lead',
+    agentIds: ['AG-01', 'AG-04', 'AG-07'] as const,
+    triggers: ['Khách muốn đặt lịch hẹn', 'Khách hỏi giá nhưng chưa chốt sau 4h'],
   },
   {
-    id: 'ops-ceo',
-    label: 'Kho & Điều hành',
-    desc: 'Kênh đơn hàng → Vận hành & Kho → Điều hành',
-    departments: ['ops-finance', 'ops-finance', 'executive'] as const,
-    triggers: ['Đơn tăng đột biến', 'Tồn kho chạm ngưỡng'],
+    id: 'after-sales',
+    label: 'Hậu mãi & Khiếu nại',
+    desc: 'Kênh chat → Trực chat → Tra đơn & Sau bán → Ghi CRM',
+    agentIds: ['AG-01', 'AG-03', 'AG-10'] as const,
+    triggers: ['Khách hỏi vận đơn / đổi trả', 'Luôn ghi nhận vào sổ CRM'],
   },
 ] as const;
 
@@ -142,15 +135,12 @@ function buildBlueprintGraph(
   const plts = connections.slice(0, 2);
 
   plts.forEach((c) => {
-    rawNodes.push({ id: `plt-${c.platformId}`, kind: 'platform', refId: c.platformId, x: 0, y: 0 });
+    rawNodes.push({ id: `plt-${c.id}`, kind: 'platform', refId: c.id, x: 0, y: 0 });
   });
 
-  // Dynamically select real agents from MongoDB matching the blueprint's departments (zero hardcoded AG-xx IDs)
   const chosenAgents: string[] = [];
-  for (const dept of tpl.departments) {
-    const candidate = agents.find(
-      (a) => a.department === dept && !chosenAgents.includes(a.id)
-    );
+  for (const wantedId of tpl.agentIds) {
+    const candidate = agents.find((a) => a.id === wantedId);
     if (candidate) chosenAgents.push(candidate.id);
   }
   if (chosenAgents.length === 0) {
@@ -164,20 +154,24 @@ function buildBlueprintGraph(
   if (chosenAgents[0]) {
     plts.forEach((c) => {
       nextEdges.push({
-        id: `e-p-${c.platformId}-${chosenAgents[0]}`,
-        fromNodeId: `plt-${c.platformId}`,
+        id: `e-p-${c.id}-${chosenAgents[0]}`,
+        fromNodeId: `plt-${c.id}`,
         toNodeId: `ag-${chosenAgents[0]}`,
-        trigger: 'Khi có tin nhắn mới',
+        trigger: 'Khi có tin nhắn / bình luận mới',
+        conditions: [{ id: `c-in-${c.id}`, type: 'event', value: 'Khi có tin nhắn / bình luận mới' }],
       });
     });
   }
 
   for (let i = 0; i < chosenAgents.length - 1; i++) {
+    const trig = tpl.triggers[i] || 'Chuyển giao tự động';
     nextEdges.push({
       id: `e-tpl-${i}-${chosenAgents[i]}-${chosenAgents[i + 1]}`,
       fromNodeId: `ag-${chosenAgents[i]}`,
       toNodeId: `ag-${chosenAgents[i + 1]}`,
-      trigger: tpl.triggers[i] || 'Chuyển giao tự động',
+      trigger: trig,
+      priority: i + 1,
+      conditions: [{ id: `c-tpl-${i}`, type: 'intent', value: trig }],
     });
   }
 
@@ -231,6 +225,12 @@ export function AgentWorkflowCanvas({
 
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [extraCustomDocs, setExtraCustomDocs] = useState<KnowledgeDoc[]>([]);
+  const allKnowledgeDocs = [
+    ...extraCustomDocs,
+    ...knowledgeDocs.filter((d) => !extraCustomDocs.some((e) => e.id === d.id)),
+  ];
   const [draggingNode, setDraggingNode] = useState<{
     nodeId: string;
     startClientX: number;
@@ -1177,7 +1177,26 @@ export function AgentWorkflowCanvas({
                       </button>
                     ) : (
                       <>
-                        <span className="text-[9px] text-[#94A3B8]">Kéo thả</span>
+                        {!isPlatform ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedEdgeId(null);
+                              setSelectedNodeId(selectedNodeId === node.id ? null : node.id);
+                            }}
+                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              selectedNodeId === node.id
+                                ? 'bg-[#0284C7] text-white'
+                                : 'bg-[#F8FAFC] text-[#0369A1] border border-[#CBD5E1] hover:border-[#0284C7]'
+                            }`}
+                            title="Cấu hình Custom .md, Tài liệu Cho phép/Cấm xem, 36 Tools & Quyền kênh cho Node này"
+                          >
+                            <SlidersHorizontal className="h-2.5 w-2.5" />
+                            Cấu hình
+                          </button>
+                        ) : (
+                          <span className="text-[9px] text-[#94A3B8]">Kéo thả</span>
+                        )}
                         <button
                           type="button"
                           onClick={() => setConnectingFromId(isSource ? null : node.id)}
@@ -1208,74 +1227,78 @@ export function AgentWorkflowCanvas({
             </div>
           )}
 
-          {/* Floating Wire Editor Docked Right At Top-Center Under Toolbar (Easy to reach!) */}
-          {selectedEdge && (
-            <div
-              data-canvas-ui
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-lg rounded-xl border-2 border-[#0284C7] bg-white p-3 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-bold text-[#0F172A] truncate">
-                  Điều kiện:{' '}
-                  <span className="font-mono text-[#0284C7]">{selectedEdge.fromNodeId}</span> →{' '}
-                  <span className="font-mono text-[#0284C7]">{selectedEdge.toNodeId}</span>
-                </p>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
-                      setSelectedEdgeId(null);
-                    }}
-                    className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    Xóa dây
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEdgeId(null)}
-                    className="p-0.5 text-[#64748B] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {TRIGGER_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() =>
-                      setEdges((prev) =>
-                        prev.map((e) => (e.id === selectedEdge.id ? { ...e, trigger: preset } : e))
-                      )
-                    }
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium border cursor-pointer ${
-                      selectedEdge.trigger === preset
-                        ? 'bg-[#0284C7] text-white border-[#0284C7]'
-                        : 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="text"
-                value={selectedEdge.trigger}
-                onChange={(e) =>
-                  setEdges((prev) =>
-                    prev.map((ed) =>
-                      ed.id === selectedEdge.id ? { ...ed, trigger: e.target.value } : ed
+          {/* Flexible Condition Builder for Selected Edge */}
+          {selectedEdge && (() => {
+            const resolveLabel = (nid: string) => {
+              const nd = nodes.find((x) => x.id === nid);
+              if (!nd) return nid;
+              if (nd.kind === 'platform') {
+                const c = connections.find((x) => x.id === nd.refId || x.platformId === nd.refId);
+                return c ? c.accountLabel : nd.refId;
+              }
+              const ag = agents.find((x) => x.id === nd.refId);
+              return ag ? `${ag.id} (${ag.title})` : nd.refId;
+            };
+            return (
+              <WorkflowConditionEditor
+                edge={selectedEdge}
+                fromLabel={resolveLabel(selectedEdge.fromNodeId)}
+                toLabel={resolveLabel(selectedEdge.toNodeId)}
+                onChangeEdge={(updated) =>
+                  setEdges((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+                }
+                onDelete={() => {
+                  setEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
+                  setSelectedEdgeId(null);
+                }}
+                onClose={() => setSelectedEdgeId(null)}
+              />
+            );
+          })()}
+
+          {/* Slide-over Per-Node Inspector (Custom .md + Allow/Deny Docs + 36 Tools + Channel Access) */}
+          {selectedNodeId && (() => {
+            const inspectedNode = nodes.find((n) => n.id === selectedNodeId && n.kind === 'agent');
+            if (!inspectedNode) return null;
+            const inspectedAgent = agents.find((a) => a.id === inspectedNode.refId);
+            return (
+              <WorkflowNodeInspector
+                node={inspectedNode}
+                agent={inspectedAgent}
+                connections={connections}
+                knowledgeDocs={allKnowledgeDocs}
+                onChangeConfig={(nextCfg) =>
+                  setNodes((prev) =>
+                    prev.map((n) =>
+                      n.id === inspectedNode.id ? { ...n, nodeConfig: nextCfg } : n
                     )
                   )
                 }
-                placeholder="Nhập điều kiện bàn giao tùy chỉnh..."
-                className="w-full rounded-md border border-[#CBD5E1] px-2.5 py-1 text-xs text-[#0F172A]"
+                onQuickCreateCustomDoc={async (title, content, agentId) => {
+                  const res = await fetch('/api/workspace/state', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      action: 'add-doc',
+                      kind: 'agent-custom',
+                      title,
+                      content,
+                      targetAgentIds: [agentId],
+                      active: true,
+                    }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (res.ok && data.doc) {
+                    setExtraCustomDocs((prev) => [data.doc as KnowledgeDoc, ...prev]);
+                    setNotice(`Đã tạo Custom "${title}" và gắn cho ${agentId}!`);
+                    return (data.doc as KnowledgeDoc).id;
+                  }
+                  return null;
+                }}
+                onClose={() => setSelectedNodeId(null)}
               />
-            </div>
-          )}
+            );
+          })()}
 
           {/* Floating Bottom-Right Zoom & Overview HUD */}
           <div

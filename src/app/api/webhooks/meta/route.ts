@@ -13,7 +13,7 @@ import {
 } from '@/lib/governance';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
-import { generateCustomerReply, type AIGuardrailContext } from '@/lib/aiEngine';
+import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
 
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const secrets = [
@@ -117,32 +117,6 @@ export async function POST(request: Request) {
           : undefined;
         const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
 
-        let allowedDocIds: string[] | null = null;
-        if (activeTemplate && activeTemplate.docScopeMode === 'selected') {
-          allowedDocIds = activeTemplate.allowedDocIds || [];
-        } else {
-          const chDocs =
-            conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
-          const agDocs =
-            agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
-          allowedDocIds =
-            chDocs && agDocs
-              ? chDocs.filter((id) => agDocs.includes(id))
-              : chDocs ?? agDocs ?? null;
-        }
-
-        const guardrails: AIGuardrailContext = {
-          allowedDocIds,
-          allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
-          forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-          customPersonaNote: [
-            activeTemplate ? `Đang chạy theo kịch bản: "${activeTemplate.name}".` : '',
-            agentPolicy?.customPersonaNote || '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        };
-
         const maskLogs = conn.dataPolicy?.maskPiiInLogs !== false;
         const formatLogText = (t: string) => (maskLogs ? maskSensitivePii(t) : t);
         const withinSchedule = isWithinOperatingSchedule(
@@ -182,13 +156,19 @@ export async function POST(request: Request) {
               continue;
             }
 
-            const aiReply = await generateCustomerReply({
+            const orch = await runAgenticWorkflow({
               user,
+              connection: conn,
               incomingText: text,
-              channelName: `Instagram DM (${conn.accountLabel})`,
               isComment: false,
-              guardrails,
+              templateOverride: activeTemplate,
+              dryRun: draftOnly,
             });
+            const aiReply = {
+              text: orch.replyText,
+              provider: orch.provider,
+              tokensEstimated: 0,
+            };
 
             if (draftOnly) {
               await recordSocialAutomationEvent({
@@ -262,13 +242,19 @@ export async function POST(request: Request) {
 
             if (!canPublicReply && !canCommentToDm) continue;
 
-            const aiReply = await generateCustomerReply({
+            const orch = await runAgenticWorkflow({
               user,
+              connection: conn,
               incomingText: commentText,
-              channelName: `Instagram (${conn.accountLabel})`,
               isComment: true,
-              guardrails,
+              templateOverride: activeTemplate,
+              dryRun: draftOnly,
             });
+            const aiReply = {
+              text: orch.replyText,
+              provider: orch.provider,
+              tokensEstimated: 0,
+            };
 
             if (draftOnly) {
               await recordSocialAutomationEvent({
@@ -400,35 +386,6 @@ export async function POST(request: Request) {
         : undefined;
       const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
 
-      // Resolve permitted SOP doc IDs:
-      // - If active Template explicitly selects SOP docs, use Template's SOP scope (strict brand isolation!)
-      // - Otherwise intersect Channel DataPolicy and Agent Policy
-      let allowedDocIds: string[] | null = null;
-      if (activeTemplate && activeTemplate.docScopeMode === 'selected') {
-        allowedDocIds = activeTemplate.allowedDocIds || [];
-      } else {
-        const chDocs =
-          conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
-        const agDocs =
-          agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
-        allowedDocIds =
-          chDocs && agDocs
-            ? chDocs.filter((id) => agDocs.includes(id))
-            : chDocs ?? agDocs ?? null;
-      }
-
-      const guardrails: AIGuardrailContext = {
-        allowedDocIds,
-        allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
-        forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-        customPersonaNote: [
-          activeTemplate ? `Đang chạy theo kịch bản: "${activeTemplate.name}".` : '',
-          agentPolicy?.customPersonaNote || '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      };
-
       const maskLogs = conn.dataPolicy?.maskPiiInLogs !== false;
       const formatLogText = (t: string) => (maskLogs ? maskSensitivePii(t) : t);
       const effectiveSchedule = activeTemplate?.operatingSchedule || conn.operatingSchedule;
@@ -476,13 +433,19 @@ export async function POST(request: Request) {
             continue;
           }
 
-          const aiReply = await generateCustomerReply({
+          const orch = await runAgenticWorkflow({
             user,
+            connection: conn,
             incomingText: text,
-            channelName: conn.accountLabel || 'Facebook Messenger',
             isComment: false,
-            guardrails,
+            templateOverride: activeTemplate,
+            dryRun: draftOnly,
           });
+          const aiReply = {
+            text: orch.replyText,
+            provider: orch.provider,
+            tokensEstimated: 0,
+          };
 
           if (draftOnly) {
             await recordSocialAutomationEvent({
@@ -574,13 +537,19 @@ export async function POST(request: Request) {
             continue;
           }
 
-          const aiReply = await generateCustomerReply({
+          const orch = await runAgenticWorkflow({
             user,
+            connection: conn,
             incomingText: commentText,
-            channelName: conn.accountLabel || 'Facebook Fanpage',
             isComment: true,
-            guardrails,
+            templateOverride: activeTemplate,
+            dryRun: draftOnly,
           });
+          const aiReply = {
+            text: orch.replyText,
+            provider: orch.provider,
+            tokensEstimated: 0,
+          };
 
           if (draftOnly) {
             await recordSocialAutomationEvent({

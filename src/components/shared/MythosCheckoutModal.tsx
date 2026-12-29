@@ -167,7 +167,7 @@ export function MythosCheckoutModal() {
                   Đã kích hoạt Gói Mythos ({activeCycle.label})!
                 </h3>
                 <p className="text-xs sm:text-sm text-[#475569]">
-                  Toàn bộ 23+ vị trí nhân sự AI và hạn mức không giới hạn token đã sẵn sàng trong
+                  Toàn bộ đội ngũ nhân sự CSKH &amp; Sales AI trên DeepSI-M1 và hạn mức không giới hạn token đã sẵn sàng trong
                   Workspace của bạn.
                 </p>
               </div>

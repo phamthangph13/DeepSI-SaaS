@@ -70,6 +70,11 @@ export async function PUT(
           body.autonomyMode === 'draft-only'
             ? body.autonomyMode
             : undefined,
+        useDefaultProfile:
+          typeof body.useDefaultProfile === 'boolean' ? body.useDefaultProfile : undefined,
+        customProfileDocIds: Array.isArray(body.customProfileDocIds)
+          ? body.customProfileDocIds.map(String)
+          : undefined,
         customPersonaNote:
           typeof body.customPersonaNote === 'string' ? body.customPersonaNote : undefined,
         channelAccess:
@@ -83,6 +88,24 @@ export async function PUT(
         allowedDocIds: Array.isArray(body.allowedDocIds)
           ? body.allowedDocIds.map(String)
           : undefined,
+        deniedDocIds: Array.isArray(body.deniedDocIds)
+          ? body.deniedDocIds.map(String)
+          : undefined,
+        channelDocOverrides:
+          body.channelDocOverrides && typeof body.channelDocOverrides === 'object'
+            ? body.channelDocOverrides
+            : undefined,
+        enabledToolKeys: Array.isArray(body.enabledToolKeys)
+          ? body.enabledToolKeys.map(String)
+          : undefined,
+        toolExecutionModes:
+          body.toolExecutionModes && typeof body.toolExecutionModes === 'object'
+            ? body.toolExecutionModes
+            : undefined,
+        toolAssetBindings:
+          body.toolAssetBindings && typeof body.toolAssetBindings === 'object'
+            ? body.toolAssetBindings
+            : undefined,
         sensitiveAccess:
           body.sensitiveAccess && typeof body.sensitiveAccess === 'object'
             ? {

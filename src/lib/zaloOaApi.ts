@@ -1,6 +1,47 @@
 import { encryptTokenPayload } from '@/lib/platformOAuth';
 import { getDb } from '@/lib/mongodb';
 
+export interface ZaloStoredMessage {
+  id: string;
+  userId: string;
+  connectionId: string;
+  customerId: string;
+  customerName: string;
+  isPage: boolean;
+  text: string;
+  attachmentUrl?: string;
+  attachmentType?: string;
+  createdAt: string;
+}
+
+export async function storeZaloMessage(msg: ZaloStoredMessage): Promise<void> {
+  const db = await getDb();
+  await db.collection<ZaloStoredMessage>('zalo_messages').insertOne(msg);
+}
+
+export async function listStoredZaloMessages(input: {
+  userId: string;
+  connectionId: string;
+  limit?: number;
+}): Promise<ZaloStoredMessage[]> {
+  const db = await getDb();
+  const docs = await db
+    .collection<ZaloStoredMessage>('zalo_messages')
+    .find({ userId: input.userId, connectionId: input.connectionId })
+    .sort({ createdAt: -1 })
+    .limit(input.limit ?? 120)
+    .toArray();
+  return docs.map((d) => {
+    const { _id: _omit, ...rest } = d as ZaloStoredMessage & { _id?: unknown };
+    void _omit;
+    return rest;
+  });
+}
+
+function getZaloApiBase(): string {
+  return (process.env.ZALO_API_BASE_URL || 'https://openapi.zalo.me').replace(/\/$/, '');
+}
+
 export async function refreshZaloOaAccessToken(input: {
   connectionId: string;
   refreshToken: string;
@@ -106,7 +147,7 @@ export async function sendZaloCustomerMessage(input: {
   tokenBundle: Record<string, unknown>;
 }) {
   return callZaloOaApi<{ message_id?: string }>({
-    url: 'https://openapi.zalo.me/v3.0/oa/message/cs',
+    url: `${getZaloApiBase()}/v3.0/oa/message/cs`,
     method: 'POST',
     body: {
       recipient: { user_id: input.userId },

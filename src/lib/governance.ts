@@ -1,4 +1,7 @@
 import type { AgentRole, DepartmentId } from '@/data/agents';
+import type { ToolExecutionMode } from '@/lib/agentTools';
+import { getDefaultToolKeysForAgent } from '@/lib/agentTools';
+import type { KnowledgeDoc } from '@/lib/saasStore';
 
 export type OperatingSchedule = '24-7' | 'after-hours' | 'business-hours';
 export type ApprovalMode = 'auto' | 'draft-approval';
@@ -43,22 +46,129 @@ export interface AgentForbiddenRule {
   isSystem?: boolean;
 }
 
+export interface ChannelDocOverride {
+  mode: 'inherit' | 'custom';
+  allowedDocIds: string[];
+  deniedDocIds: string[];
+}
+
+export interface WorkflowAgentNodeConfig {
+  useDefaultProfile?: boolean;
+  customProfileDocIds?: string[];
+  docAccessMode?: 'inherit' | 'custom';
+  allowedDocIds?: string[];
+  deniedDocIds?: string[];
+  enabledToolKeys?: string[];
+  toolExecutionModes?: Record<string, ToolExecutionMode>;
+  toolAssetBindings?: Record<string, string[]>;
+  allowedConnectionIds?: string[];
+  deniedConnectionIds?: string[];
+  autonomyMode?: 'inherit' | AgentAutonomyMode;
+  extraInstruction?: string;
+}
+
+export interface WorkflowEdgeCondition {
+  id: string;
+  type: 'intent' | 'keyword' | 'event' | 'always';
+  value: string;
+}
+
 export interface AgentPolicyDoc {
   userId: string;
   agentId: string;
   allowedActions: AgentActionPermission[];
   forbiddenRules: AgentForbiddenRule[];
   autonomyMode: AgentAutonomyMode;
+  useDefaultProfile?: boolean;
+  customProfileDocIds?: string[];
   customPersonaNote: string;
   channelAccess: Record<string, AgentChannelAccessLevel>;
   docAccessMode: 'all-active' | 'selected';
   allowedDocIds: string[];
+  deniedDocIds?: string[];
+  channelDocOverrides?: Record<string, ChannelDocOverride>;
+  enabledToolKeys?: string[];
+  toolExecutionModes?: Record<string, ToolExecutionMode>;
+  toolAssetBindings?: Record<string, string[]>;
   sensitiveAccess: {
     financePricing: boolean;
     hrSalary: boolean;
     debtAccounting: boolean;
   };
   updatedAt: string;
+}
+
+/**
+ * 3-Tier Document RBAC resolver — DENY ALWAYS WINS.
+ */
+export function resolveEffectiveDocs(input: {
+  allDocs: KnowledgeDoc[];
+  connectionId?: string;
+  templateDocScopeMode?: 'all-active' | 'selected';
+  templateAllowedDocIds?: string[];
+  channelDocAccessMode?: 'all-active' | 'selected';
+  channelAllowedDocIds?: string[];
+  agentPolicy?: AgentPolicyDoc | null;
+  nodeConfig?: WorkflowAgentNodeConfig;
+}): {
+  permittedDocs: KnowledgeDoc[];
+  deniedDocs: KnowledgeDoc[];
+  customProfileDocs: KnowledgeDoc[];
+} {
+  const activeKnowledge = input.allDocs.filter(
+    (d) => d.active !== false && d.kind !== 'agent-custom'
+  );
+  const allCustomDocs = input.allDocs.filter(
+    (d) => d.active !== false && d.kind === 'agent-custom'
+  );
+
+  // Tier 1: Channel / Template ceiling
+  let pool = activeKnowledge;
+  if (input.templateDocScopeMode === 'selected') {
+    const allow = new Set(input.templateAllowedDocIds || []);
+    pool = pool.filter((d) => allow.has(d.id));
+  } else if (input.channelDocAccessMode === 'selected') {
+    const allow = new Set(input.channelAllowedDocIds || []);
+    pool = pool.filter((d) => allow.has(d.id));
+  }
+
+  // Tier 2: Agent Policy + per-channel pair override (Deny Always Wins)
+  const denySet = new Set<string>(input.agentPolicy?.deniedDocIds || []);
+  const pairOverride =
+    input.connectionId && input.agentPolicy?.channelDocOverrides?.[input.connectionId];
+  if (pairOverride && pairOverride.mode === 'custom') {
+    for (const id of pairOverride.deniedDocIds || []) denySet.add(id);
+    if (Array.isArray(pairOverride.allowedDocIds) && pairOverride.allowedDocIds.length > 0) {
+      const allow = new Set(pairOverride.allowedDocIds);
+      pool = pool.filter((d) => allow.has(d.id));
+    }
+  } else if (input.agentPolicy?.docAccessMode === 'selected') {
+    const allow = new Set(input.agentPolicy.allowedDocIds || []);
+    pool = pool.filter((d) => allow.has(d.id));
+  }
+
+  // Tier 3: Node-level Canvas override
+  if (input.nodeConfig) {
+    for (const id of input.nodeConfig.deniedDocIds || []) denySet.add(id);
+    if (input.nodeConfig.docAccessMode === 'custom') {
+      const allow = new Set(input.nodeConfig.allowedDocIds || []);
+      pool = pool.filter((d) => allow.has(d.id));
+    }
+  }
+
+  const permittedDocs = pool.filter((d) => !denySet.has(d.id));
+  const deniedDocs = activeKnowledge.filter((d) => denySet.has(d.id));
+
+  const customIds =
+    input.nodeConfig?.customProfileDocIds && input.nodeConfig.customProfileDocIds.length > 0
+      ? input.nodeConfig.customProfileDocIds
+      : input.agentPolicy?.customProfileDocIds || [];
+  const customMap = new Map(allCustomDocs.map((d) => [d.id, d]));
+  const customProfileDocs = customIds
+    .map((id) => customMap.get(id))
+    .filter((d): d is KnowledgeDoc => Boolean(d));
+
+  return { permittedDocs, deniedDocs, customProfileDocs };
 }
 
 export interface AgentScheduledTask {
@@ -441,10 +551,17 @@ export function buildDefaultAgentPolicy(
       agent.department === 'hr' || agent.department === 'ops-finance'
         ? 'confirm-risky'
         : 'autonomous',
+    useDefaultProfile: true,
+    customProfileDocIds: [],
     customPersonaNote: '',
     channelAccess,
     docAccessMode: 'all-active',
     allowedDocIds: [],
+    deniedDocIds: [],
+    channelDocOverrides: {},
+    enabledToolKeys: getDefaultToolKeysForAgent(agent.id),
+    toolExecutionModes: {},
+    toolAssetBindings: {},
     sensitiveAccess: {
       financePricing: agent.department === 'ops-finance' || agent.department === 'executive',
       hrSalary: agent.department === 'hr' || agent.department === 'executive',

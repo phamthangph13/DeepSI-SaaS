@@ -53,7 +53,7 @@ export const MYTHOS_CYCLES: MythosCycleConfig[] = [
     totalPaymentDisplay: 'Thanh toán 1 lần: 549.000đ / 1 tháng',
     isPlaceholderPrice: false,
     itSupportBenefit: 'Hỗ trợ cài đặt cơ bản 1 kênh chính cùng IT Support.',
-    roleScopeNote: 'Toàn bộ 23+ vị trí mở rộng & phối hợp đa vị trí.',
+    roleScopeNote: 'Toàn bộ đội ngũ CSKH & Sales AI + phối hợp đa Agent tự động trên DeepSI-M1.',
   },
   {
     id: '3m',

@@ -67,11 +67,13 @@ export interface AuditLog {
 export interface KnowledgeDoc {
   id: string;
   title: string;
+  kind?: 'knowledge' | 'agent-custom';
   category: 'bang-gia' | 'san-pham' | 'sop-noi-quy' | 'lich-ca' | 'khac';
   content: string;
   active?: boolean;
+  targetAgentIds?: string[];
   fileName?: string;
-  fileType?: 'pdf' | 'md' | 'txt' | 'csv' | 'json' | 'manual';
+  fileType?: 'pdf' | 'md' | 'txt' | 'csv' | 'json' | 'image' | 'manual';
   fileSizeBytes?: number;
   updatedAt: string;
 }
