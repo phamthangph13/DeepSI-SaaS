@@ -264,13 +264,24 @@ export function buildAuthorizeUrl(input: {
   if (provider === 'facebook') {
     const appId = process.env.FACEBOOK_APP_ID;
     if (!appId) return null;
+    const configId = process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim();
     const params = new URLSearchParams({
       client_id: appId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,business_management',
       state,
     });
+    if (configId) {
+      // Meta Facebook Login for Business standard: pass config_id without hardcoded scope
+      params.set('config_id', configId);
+      params.set('override_default_response_type', 'true');
+    } else {
+      params.set(
+        'scope',
+        'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,business_management'
+      );
+      params.set('auth_type', 'rerequest');
+    }
     return `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`;
   }
 
