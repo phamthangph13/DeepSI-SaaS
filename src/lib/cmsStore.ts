@@ -4,6 +4,17 @@ import type { AgentRole } from '@/data/agents';
 import { FREE_PLAN, MYTHOS_CYCLES, type MythosCycleConfig } from '@/data/pricing';
 import { recordAuditLog, type PlanTier, type SaaSUser } from '@/lib/saasStore';
 import type { EncryptedTokenBundle } from '@/lib/platformOAuth';
+import {
+  buildDefaultAgentPolicy,
+  buildDefaultChannelPermissions,
+  buildDefaultDataPolicy,
+  computeNextRunAt,
+  type AgentPolicyDoc,
+  type AgentScheduledTask,
+  type ApprovalMode,
+  type OperatingSchedule,
+  type PlatformDataPolicy,
+} from '@/lib/governance';
 
 export interface PlatformItem {
   id: string;
@@ -33,6 +44,12 @@ export interface PlatformConnection {
   tokenExpiresAt?: string;
   assignedAgentIds: string[];
   status: 'connected' | 'revoked';
+  isPaused?: boolean;
+  channelPermissions?: Record<string, boolean>;
+  operatingSchedule?: OperatingSchedule;
+  approvalMode?: ApprovalMode;
+  dataPolicy?: PlatformDataPolicy;
+  widgetGreeting?: string;
   adminNote?: string;
   createdAt: string;
   updatedAt: string;
@@ -412,13 +429,14 @@ export interface SocialAutomationEvent {
   id: string;
   userId: string;
   connectionId: string;
+  agentId?: string;
   platformName: string;
-  kind: 'auto_post' | 'messenger_reply' | 'comment_reply';
+  kind: 'auto_post' | 'messenger_reply' | 'comment_reply' | 'scheduled_task';
   incomingText?: string;
   outputText: string;
   externalId?: string;
   provider: string;
-  status: 'success' | 'failed';
+  status: 'success' | 'failed' | 'skipped_by_policy' | 'draft_pending';
   errorMessage?: string;
   createdAt: string;
 }
@@ -436,13 +454,314 @@ export async function recordSocialAutomationEvent(
   return doc;
 }
 
-export async function listUserSocialEvents(userId: string): Promise<SocialAutomationEvent[]> {
+export async function listUserSocialEvents(
+  userId: string,
+  filter?: { connectionId?: string; agentId?: string; limit?: number }
+): Promise<SocialAutomationEvent[]> {
   const db = await getDb();
+  const query: Record<string, unknown> = { userId };
+  if (filter?.connectionId) query.connectionId = filter.connectionId;
+  if (filter?.agentId) query.agentId = filter.agentId;
   const docs = await db
     .collection<SocialAutomationEvent>('social_automation_events')
-    .find({ userId })
+    .find(query)
     .sort({ createdAt: -1 })
-    .limit(30)
+    .limit(filter?.limit ?? 40)
+    .toArray();
+  return docs.map(stripMongoId);
+}
+
+export async function deleteConnectionSocialEvents(
+  userId: string,
+  connectionId: string
+): Promise<number> {
+  const db = await getDb();
+  const res = await db
+    .collection<SocialAutomationEvent>('social_automation_events')
+    .deleteMany({ userId, connectionId });
+  return res.deletedCount;
+}
+
+export async function getClientConnectionById(
+  userId: string,
+  connectionId: string
+): Promise<PlatformConnection | null> {
+  const db = await getDb();
+  const doc = await db
+    .collection<StoredPlatformConnection>('platform_connections')
+    .findOne({ userId, id: connectionId });
+  if (!doc) return null;
+  const sanitized = sanitizeConnection(doc);
+  return {
+    ...sanitized,
+    isPaused: Boolean(sanitized.isPaused),
+    channelPermissions: {
+      ...buildDefaultChannelPermissions(sanitized.platformName || sanitized.platformId),
+      ...(sanitized.channelPermissions || {}),
+    },
+    operatingSchedule: sanitized.operatingSchedule || '24-7',
+    approvalMode: sanitized.approvalMode || 'auto',
+    dataPolicy: {
+      ...buildDefaultDataPolicy(),
+      ...(sanitized.dataPolicy || {}),
+    },
+  };
+}
+
+export async function updateClientConnectionSettings(input: {
+  userId: string;
+  connectionId: string;
+  isPaused?: boolean;
+  channelPermissions?: Record<string, boolean>;
+  operatingSchedule?: OperatingSchedule;
+  approvalMode?: ApprovalMode;
+  dataPolicy?: PlatformDataPolicy;
+  widgetGreeting?: string;
+  assignedAgentIds?: string[];
+  accountLabel?: string;
+}): Promise<PlatformConnection | null> {
+  const db = await getDb();
+  const col = db.collection<StoredPlatformConnection>('platform_connections');
+  const existing = await col.findOne({ userId: input.userId, id: input.connectionId });
+  if (!existing) return null;
+
+  const patch: Partial<StoredPlatformConnection> = {
+    updatedAt: new Date().toISOString(),
+  };
+  if (typeof input.isPaused === 'boolean') patch.isPaused = input.isPaused;
+  if (input.channelPermissions) patch.channelPermissions = input.channelPermissions;
+  if (input.operatingSchedule) patch.operatingSchedule = input.operatingSchedule;
+  if (input.approvalMode) patch.approvalMode = input.approvalMode;
+  if (input.dataPolicy) patch.dataPolicy = input.dataPolicy;
+  if (typeof input.widgetGreeting === 'string') patch.widgetGreeting = input.widgetGreeting.trim();
+  if (Array.isArray(input.assignedAgentIds)) patch.assignedAgentIds = input.assignedAgentIds;
+  if (typeof input.accountLabel === 'string' && input.accountLabel.trim()) {
+    patch.accountLabel = input.accountLabel.trim();
+  }
+
+  await col.updateOne({ userId: input.userId, id: input.connectionId }, { $set: patch });
+
+  // Sync two-way channelAccess on affected agent_policies when assignedAgentIds changes
+  if (Array.isArray(input.assignedAgentIds)) {
+    const prevSet = new Set(existing.assignedAgentIds || []);
+    const nextSet = new Set(input.assignedAgentIds);
+    const policyCol = db.collection<AgentPolicyDoc>('agent_policies');
+    const now = new Date().toISOString();
+    for (const agentId of nextSet) {
+      if (!prevSet.has(agentId)) {
+        await policyCol.updateOne(
+          { userId: input.userId, agentId },
+          {
+            $set: {
+              [`channelAccess.${input.connectionId}`]: 'reply',
+              updatedAt: now,
+            },
+          }
+        );
+      }
+    }
+    for (const agentId of prevSet) {
+      if (!nextSet.has(agentId)) {
+        await policyCol.updateOne(
+          { userId: input.userId, agentId },
+          {
+            $set: {
+              [`channelAccess.${input.connectionId}`]: 'none',
+              updatedAt: now,
+            },
+          }
+        );
+      }
+    }
+  }
+
+  return getClientConnectionById(input.userId, input.connectionId);
+}
+
+// ======================== AGENT GOVERNANCE POLICIES ========================
+export async function getAgentPolicy(
+  userId: string,
+  agent: DynamicAgentRole
+): Promise<AgentPolicyDoc> {
+  const db = await getDb();
+  const [stored, conns] = await Promise.all([
+    db.collection<AgentPolicyDoc>('agent_policies').findOne({ userId, agentId: agent.id }),
+    listUserConnections(userId),
+  ]);
+
+  const assignedConnIds = conns
+    .filter((c) => c.status === 'connected' && c.assignedAgentIds.includes(agent.id))
+    .map((c) => c.id);
+
+  if (!stored) {
+    return buildDefaultAgentPolicy(userId, agent, assignedConnIds);
+  }
+
+  const clean = stripMongoId(stored);
+  const mergedChannelAccess: AgentPolicyDoc['channelAccess'] = { ...(clean.channelAccess || {}) };
+  for (const cid of assignedConnIds) {
+    if (!mergedChannelAccess[cid] || mergedChannelAccess[cid] === 'none') {
+      mergedChannelAccess[cid] = 'reply';
+    }
+  }
+  return {
+    ...clean,
+    channelAccess: mergedChannelAccess,
+  };
+}
+
+export async function upsertAgentPolicy(input: {
+  userId: string;
+  agent: DynamicAgentRole;
+  policy: Partial<Omit<AgentPolicyDoc, 'userId' | 'agentId' | 'updatedAt'>>;
+}): Promise<AgentPolicyDoc> {
+  const db = await getDb();
+  const current = await getAgentPolicy(input.userId, input.agent);
+  const now = new Date().toISOString();
+
+  const next: AgentPolicyDoc = {
+    userId: input.userId,
+    agentId: input.agent.id,
+    allowedActions: Array.isArray(input.policy.allowedActions)
+      ? input.policy.allowedActions
+      : current.allowedActions,
+    forbiddenRules: Array.isArray(input.policy.forbiddenRules)
+      ? input.policy.forbiddenRules
+      : current.forbiddenRules,
+    autonomyMode: input.policy.autonomyMode || current.autonomyMode,
+    customPersonaNote:
+      typeof input.policy.customPersonaNote === 'string'
+        ? input.policy.customPersonaNote
+        : current.customPersonaNote,
+    channelAccess: input.policy.channelAccess || current.channelAccess,
+    docAccessMode: input.policy.docAccessMode || current.docAccessMode,
+    allowedDocIds: Array.isArray(input.policy.allowedDocIds)
+      ? input.policy.allowedDocIds
+      : current.allowedDocIds,
+    sensitiveAccess: input.policy.sensitiveAccess || current.sensitiveAccess,
+    updatedAt: now,
+  };
+
+  await db
+    .collection<AgentPolicyDoc>('agent_policies')
+    .updateOne({ userId: input.userId, agentId: input.agent.id }, { $set: next }, { upsert: true });
+
+  // Two-way sync: reflect channelAccess back onto platform_connections.assignedAgentIds
+  if (input.policy.channelAccess) {
+    const connCol = db.collection<StoredPlatformConnection>('platform_connections');
+    const userConns = await connCol.find({ userId: input.userId }).toArray();
+    for (const c of userConns) {
+      const level = next.channelAccess[c.id];
+      if (!level) continue;
+      const hasAgent = (c.assignedAgentIds || []).includes(input.agent.id);
+      if (level !== 'none' && !hasAgent) {
+        await connCol.updateOne(
+          { userId: input.userId, id: c.id },
+          { $addToSet: { assignedAgentIds: input.agent.id }, $set: { updatedAt: now } }
+        );
+      } else if (level === 'none' && hasAgent) {
+        await connCol.updateOne(
+          { userId: input.userId, id: c.id },
+          { $pull: { assignedAgentIds: input.agent.id }, $set: { updatedAt: now } }
+        );
+      }
+    }
+  }
+
+  return next;
+}
+
+// ======================== AGENT SCHEDULED TASKS (CRON / TIMERS) ========================
+export async function listScheduledTasks(filter: {
+  userId: string;
+  agentId?: string;
+  connectionId?: string;
+}): Promise<AgentScheduledTask[]> {
+  const db = await getDb();
+  const query: Record<string, unknown> = { userId: filter.userId };
+  if (filter.agentId) query.agentId = filter.agentId;
+  if (filter.connectionId) query.connectionId = filter.connectionId;
+  const docs = await db
+    .collection<AgentScheduledTask>('agent_scheduled_tasks')
+    .find(query)
+    .sort({ createdAt: -1 })
+    .toArray();
+  return docs.map(stripMongoId);
+}
+
+export async function getScheduledTaskById(
+  userId: string,
+  taskId: string
+): Promise<AgentScheduledTask | null> {
+  const db = await getDb();
+  const doc = await db
+    .collection<AgentScheduledTask>('agent_scheduled_tasks')
+    .findOne({ userId, id: taskId });
+  return doc ? stripMongoId(doc) : null;
+}
+
+export async function createScheduledTask(
+  input: Omit<
+    AgentScheduledTask,
+    'id' | 'timezone' | 'runCount' | 'nextRunAt' | 'createdAt' | 'updatedAt'
+  >
+): Promise<AgentScheduledTask> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  const base: AgentScheduledTask = {
+    ...input,
+    id: `SCH-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+    timezone: 'Asia/Ho_Chi_Minh',
+    runCount: 0,
+    nextRunAt: computeNextRunAt(input),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.collection<AgentScheduledTask>('agent_scheduled_tasks').insertOne(base);
+  return base;
+}
+
+export async function updateScheduledTask(
+  userId: string,
+  taskId: string,
+  patch: Partial<Omit<AgentScheduledTask, 'id' | 'userId' | 'createdAt'>>
+): Promise<AgentScheduledTask | null> {
+  const db = await getDb();
+  const col = db.collection<AgentScheduledTask>('agent_scheduled_tasks');
+  const existing = await col.findOne({ userId, id: taskId });
+  if (!existing) return null;
+
+  const merged = {
+    ...stripMongoId(existing),
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  // Recompute nextRunAt whenever schedule fields or enabled flag changed (unless explicitly provided)
+  if (patch.nextRunAt === undefined) {
+    merged.nextRunAt = computeNextRunAt(merged);
+  }
+
+  await col.updateOne({ userId, id: taskId }, { $set: merged });
+  return merged;
+}
+
+export async function deleteScheduledTask(userId: string, taskId: string): Promise<boolean> {
+  const db = await getDb();
+  const res = await db
+    .collection<AgentScheduledTask>('agent_scheduled_tasks')
+    .deleteOne({ userId, id: taskId });
+  return res.deletedCount > 0;
+}
+
+export async function listDueScheduledTasks(nowIso: string): Promise<AgentScheduledTask[]> {
+  const db = await getDb();
+  const docs = await db
+    .collection<AgentScheduledTask>('agent_scheduled_tasks')
+    .find({
+      enabled: true,
+      nextRunAt: { $lte: nowIso },
+    })
+    .limit(25)
     .toArray();
   return docs.map(stripMongoId);
 }

@@ -222,29 +222,38 @@ export default function WorkspaceAgentsPage() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busyId === agent.id}
-                    onClick={() => handleToggleAgent(agent.id, isLocked)}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold px-3.5 py-2 border cursor-pointer shrink-0 ${
-                      isLocked
-                        ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] hover:border-[#0284C7]'
-                        : isActive
-                          ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#FEF2F2] hover:text-[#DC2626] hover:border-[#FECACA]'
-                          : 'border-[#0284C7] bg-[#0284C7] hover:bg-[#0369A1] text-white'
-                    }`}
-                  >
-                    {isLocked ? (
-                      <>
-                        <Lock className="h-3.5 w-3.5" />
-                        Mở với Mythos
-                      </>
-                    ) : isActive ? (
-                      'Đang bật'
-                    ) : (
-                      'Bật vị trí'
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Link
+                      href={`/workspace/nhan-su/${encodeURIComponent(agent.id)}`}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#CBD5E1] bg-white hover:border-[#0284C7] text-[#0284C7] text-xs font-semibold px-3 py-2"
+                    >
+                      Quyền &amp; Lịch
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={busyId === agent.id}
+                      onClick={() => handleToggleAgent(agent.id, isLocked)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold px-3.5 py-2 border cursor-pointer shrink-0 ${
+                        isLocked
+                          ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] hover:border-[#0284C7]'
+                          : isActive
+                            ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#FEF2F2] hover:text-[#DC2626] hover:border-[#FECACA]'
+                            : 'border-[#0284C7] bg-[#0284C7] hover:bg-[#0369A1] text-white'
+                      }`}
+                    >
+                      {isLocked ? (
+                        <>
+                          <Lock className="h-3.5 w-3.5" />
+                          Mở với Mythos
+                        </>
+                      ) : isActive ? (
+                        'Đang bật'
+                      ) : (
+                        'Bật vị trí'
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* 1-Tap Multi-Platform Assignment Bar (only shown when agent is enabled) */}

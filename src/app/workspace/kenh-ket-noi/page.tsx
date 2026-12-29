@@ -250,13 +250,26 @@ export default function WorkspacePlatformsPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {conn ? (
                       <>
-                        <span className="inline-flex items-center gap-1 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-xs font-semibold px-3 py-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-lg border text-xs font-semibold px-2.5 py-1.5 ${
+                            conn.isPaused
+                              ? 'bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]'
+                              : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                          }`}
+                        >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          Đã kết nối
+                          {conn.isPaused ? 'Tạm dừng' : 'Đã kết nối'}
                         </span>
+                        <Link
+                          href={`/workspace/kenh-ket-noi/${encodeURIComponent(conn.id)}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-3 py-1.5"
+                        >
+                          Quản lý
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
                         <button
                           type="button"
                           onClick={() => handleDisconnect(conn)}

@@ -1,16 +1,22 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
+  getAgentPolicy,
   getStoredConnectionWithTokens,
+  listAgentRoles,
   recordSocialAutomationEvent,
 } from '@/lib/cmsStore';
+import {
+  isWithinOperatingSchedule,
+  maskSensitivePii,
+} from '@/lib/governance';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
-import { generateCustomerReply } from '@/lib/aiEngine';
+import { generateCustomerReply, type AIGuardrailContext } from '@/lib/aiEngine';
 
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const appSecret = process.env.FACEBOOK_APP_SECRET?.trim();
-  if (!appSecret) return true; // skip only when secret is not configured
+  if (!appSecret) return true;
   if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
   const expected = `sha256=${crypto
     .createHmac('sha256', appSecret)
@@ -41,7 +47,7 @@ export async function GET(request: Request) {
   return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 }
 
-// Meta Webhook Event Receiver (POST): Messenger DMs & Page Comments
+// Meta Webhook Event Receiver (POST): Messenger DMs & Page Comments with real governance enforcement
 export async function POST(request: Request) {
   const rawBody = await request.text();
   const signature = request.headers.get('x-hub-signature-256');
@@ -55,6 +61,8 @@ export async function POST(request: Request) {
     if (payload.object !== 'page' || !Array.isArray(payload.entry)) {
       return NextResponse.json({ ok: true, ignored: true });
     }
+
+    const allRoles = await listAgentRoles();
 
     for (const entry of payload.entry) {
       const pageId = String(entry.id || '');
@@ -71,6 +79,37 @@ export async function POST(request: Request) {
       const user = await findUserById(conn.userId);
       if (!user || user.status !== 'active') continue;
 
+      // Resolve primary assigned AI Agent & its governance policy
+      const primaryAgentId = conn.assignedAgentIds.find((id) => user.activeAgentIds.includes(id))
+        || conn.assignedAgentIds[0];
+      const primaryRole = primaryAgentId
+        ? allRoles.find((r) => r.id === primaryAgentId)
+        : undefined;
+      const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
+
+      // Intersect permitted SOP doc IDs between Channel DataPolicy and Agent Policy
+      const chDocs = conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
+      const agDocs = agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
+      const allowedDocIds =
+        chDocs && agDocs
+          ? chDocs.filter((id) => agDocs.includes(id))
+          : chDocs ?? agDocs ?? null;
+
+      const guardrails: AIGuardrailContext = {
+        allowedDocIds,
+        allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
+        forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
+        customPersonaNote: agentPolicy?.customPersonaNote,
+      };
+
+      const maskLogs = conn.dataPolicy?.maskPiiInLogs !== false;
+      const formatLogText = (t: string) => (maskLogs ? maskSensitivePii(t) : t);
+      const withinSchedule = isWithinOperatingSchedule(conn.operatingSchedule);
+      const draftOnly =
+        conn.approvalMode === 'draft-approval' || agentPolicy?.autonomyMode === 'draft-only';
+      const agentCanReply =
+        !agentPolicy || (agentPolicy.channelAccess[conn.id] || 'reply') !== 'read';
+
       // 1. Handle Messenger Incoming DMs
       if (Array.isArray(entry.messaging)) {
         for (const msgEvent of entry.messaging) {
@@ -80,12 +119,57 @@ export async function POST(request: Request) {
 
           if (!senderId || !text || isEcho || senderId === pageId) continue;
 
+          // Enforce channel pause, operating hours, and messenger reply permission
+          const dmAllowed =
+            !conn.isPaused &&
+            withinSchedule &&
+            conn.channelPermissions?.auto_reply_messenger !== false &&
+            agentCanReply;
+
+          if (!dmAllowed) {
+            const reason = conn.isPaused
+              ? 'Kênh đang Tạm dừng'
+              : !withinSchedule
+                ? 'Ngoài khung giờ hoạt động đã cấu hình'
+                : !agentCanReply
+                  ? 'Nhân sự phụ trách chỉ có quyền Đọc trên kênh này'
+                  : 'Quyền tự động trả lời Messenger đang tắt';
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              agentId: primaryAgentId,
+              platformName: conn.accountLabel,
+              kind: 'messenger_reply',
+              incomingText: formatLogText(text),
+              outputText: `[Bỏ qua theo cấu hình quyền] ${reason}`,
+              provider: 'policy-guard',
+              status: 'skipped_by_policy',
+            });
+            continue;
+          }
+
           const aiReply = await generateCustomerReply({
             user,
             incomingText: text,
             channelName: conn.accountLabel || 'Facebook Messenger',
             isComment: false,
+            guardrails,
           });
+
+          if (draftOnly) {
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              agentId: primaryAgentId,
+              platformName: conn.accountLabel,
+              kind: 'messenger_reply',
+              incomingText: formatLogText(text),
+              outputText: aiReply.text,
+              provider: aiReply.provider,
+              status: 'draft_pending',
+            });
+            continue;
+          }
 
           const sendRes = await fetch(
             `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
@@ -104,9 +188,10 @@ export async function POST(request: Request) {
           await recordSocialAutomationEvent({
             userId: user.id,
             connectionId: conn.id,
+            agentId: primaryAgentId,
             platformName: conn.accountLabel,
             kind: 'messenger_reply',
-            incomingText: text,
+            incomingText: formatLogText(text),
             outputText: aiReply.text,
             externalId: sendJson?.message_id ? String(sendJson.message_id) : undefined,
             provider: aiReply.provider,
@@ -123,26 +208,68 @@ export async function POST(request: Request) {
         }
       }
 
-      // 2. Handle Public Page Comments (Feed Changes)
+      // 2. Handle Fanpage Post Comments (feed webhook)
       if (Array.isArray(entry.changes)) {
         for (const change of entry.changes) {
-          if (change.field !== 'feed') continue;
+          if (change?.field !== 'feed') continue;
           const val = change.value || {};
           if (val.item !== 'comment' || val.verb !== 'add') continue;
           const commentId = val.comment_id ? String(val.comment_id) : '';
+          const commentText = val.message ? String(val.message).trim() : '';
           const fromId = val.from?.id ? String(val.from.id) : '';
-          const message = typeof val.message === 'string' ? val.message.trim() : '';
 
-          if (!commentId || !message || fromId === pageId) continue;
+          if (!commentId || !commentText || fromId === pageId) continue;
+
+          const commentAllowed =
+            !conn.isPaused &&
+            withinSchedule &&
+            conn.channelPermissions?.auto_reply_comment !== false &&
+            agentCanReply;
+
+          if (!commentAllowed) {
+            const reason = conn.isPaused
+              ? 'Kênh đang Tạm dừng'
+              : !withinSchedule
+                ? 'Ngoài khung giờ hoạt động đã cấu hình'
+                : 'Quyền tự động trả lời bình luận đang tắt';
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              agentId: primaryAgentId,
+              platformName: conn.accountLabel,
+              kind: 'comment_reply',
+              incomingText: formatLogText(commentText),
+              outputText: `[Bỏ qua theo cấu hình quyền] ${reason}`,
+              provider: 'policy-guard',
+              status: 'skipped_by_policy',
+            });
+            continue;
+          }
 
           const aiReply = await generateCustomerReply({
             user,
-            incomingText: message,
+            incomingText: commentText,
             channelName: conn.accountLabel || 'Facebook Fanpage',
             isComment: true,
+            guardrails,
           });
 
-          const commentRes = await fetch(
+          if (draftOnly) {
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              agentId: primaryAgentId,
+              platformName: conn.accountLabel,
+              kind: 'comment_reply',
+              incomingText: formatLogText(commentText),
+              outputText: aiReply.text,
+              provider: aiReply.provider,
+              status: 'draft_pending',
+            });
+            continue;
+          }
+
+          const replyRes = await fetch(
             `https://graph.facebook.com/v21.0/${encodeURIComponent(commentId)}/comments`,
             {
               method: 'POST',
@@ -154,21 +281,22 @@ export async function POST(request: Request) {
             }
           );
 
-          const commentJson = await commentRes.json().catch(() => ({}));
+          const replyJson = await replyRes.json().catch(() => ({}));
           await recordSocialAutomationEvent({
             userId: user.id,
             connectionId: conn.id,
+            agentId: primaryAgentId,
             platformName: conn.accountLabel,
             kind: 'comment_reply',
-            incomingText: message,
+            incomingText: formatLogText(commentText),
             outputText: aiReply.text,
-            externalId: commentJson?.id ? String(commentJson.id) : undefined,
+            externalId: replyJson?.id ? String(replyJson.id) : undefined,
             provider: aiReply.provider,
-            status: commentRes.ok ? 'success' : 'failed',
-            errorMessage: commentRes.ok ? undefined : commentJson?.error?.message,
+            status: replyRes.ok ? 'success' : 'failed',
+            errorMessage: replyRes.ok ? undefined : replyJson?.error?.message,
           });
 
-          if (commentRes.ok) {
+          if (replyRes.ok) {
             await updateUser(user.id, (u) => ({
               ...u,
               tokensUsedThisMonth: u.tokensUsedThisMonth + aiReply.tokensEstimated,
@@ -179,7 +307,8 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ error: 'Webhook processing failed' }, { status: 400 });
+  } catch (err) {
+    console.error('[DeepSI Meta Webhook]', err);
+    return NextResponse.json({ error: 'Webhook processing error' }, { status: 500 });
   }
 }

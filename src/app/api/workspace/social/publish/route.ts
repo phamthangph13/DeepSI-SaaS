@@ -29,7 +29,7 @@ export async function POST(request: Request) {
     const tone = typeof body.tone === 'string' ? body.tone.trim() : '';
     const customMessage = typeof body.message === 'string' ? body.message.trim() : '';
 
-    // 1. Draft AI Facebook Post from Active SOP docs
+    // 1. Draft AI Facebook Post from Active SOP docs (scoped to connection's dataPolicy if provided)
     if (action === 'draft') {
       if (topic.length < 4) {
         return NextResponse.json(
@@ -37,7 +37,22 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const draft = await generateFacebookPostDraft({ user: auth.user, topic, tone });
+      let allowedDocIds: string[] | null = null;
+      if (connectionId) {
+        const scopedConn = await getStoredConnectionWithTokens({
+          userId: auth.user.id,
+          connectionId,
+        });
+        if (scopedConn?.dataPolicy?.docAccessMode === 'selected') {
+          allowedDocIds = scopedConn.dataPolicy.allowedDocIds || [];
+        }
+      }
+      const draft = await generateFacebookPostDraft({
+        user: auth.user,
+        topic,
+        tone,
+        guardrails: { allowedDocIds },
+      });
       await updateUser(auth.user.id, (u) => ({
         ...u,
         tokensUsedThisMonth: u.tokensUsedThisMonth + draft.tokensEstimated,
@@ -65,6 +80,18 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: 'Không tìm thấy kết nối Fanpage đang hoạt động.' },
         { status: 404 }
+      );
+    }
+    if (conn.isPaused) {
+      return NextResponse.json(
+        { error: 'Kênh Fanpage này đang ở trạng thái Tạm dừng. Vui lòng bật lại trước khi đăng bài.' },
+        { status: 403 }
+      );
+    }
+    if (conn.channelPermissions?.auto_post_feed === false) {
+      return NextResponse.json(
+        { error: 'Quyền "Đăng bài trực tiếp lên bảng tin Fanpage" đang tắt trong phần Quản lý quyền của kênh.' },
+        { status: 403 }
       );
     }
 

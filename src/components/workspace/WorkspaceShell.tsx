@@ -73,7 +73,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       : 0;
 
   const currentNavLabel =
-    NAV_GROUPS.flatMap((g) => g.items).find((i) => i.href === pathname)?.label || 'Workspace';
+    NAV_GROUPS.flatMap((g) => g.items).find((i) =>
+      i.href === '/workspace' ? pathname === '/workspace' : pathname.startsWith(i.href)
+    )?.label || 'Workspace';
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
@@ -107,7 +109,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </p>
             {group.items.map((item) => {
               const Icon = item.icon;
-              const isActive = pathname === item.href;
+              const isActive =
+                item.href === '/workspace'
+                  ? pathname === '/workspace'
+                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (
                 <Link
                   key={item.href}

@@ -1,0 +1,475 @@
+import type { AgentRole, DepartmentId } from '@/data/agents';
+
+export type OperatingSchedule = '24-7' | 'after-hours' | 'business-hours';
+export type ApprovalMode = 'auto' | 'draft-approval';
+export type AgentAutonomyMode = 'autonomous' | 'confirm-risky' | 'draft-only';
+export type AgentChannelAccessLevel = 'none' | 'read' | 'reply' | 'full';
+export type ScheduleFrequency = 'once' | 'daily' | 'weekly' | 'interval';
+export type ScheduledTaskType =
+  | 'auto_post'
+  | 'lead_followup'
+  | 'inventory_check'
+  | 'periodic_report'
+  | 'debt_reminder'
+  | 'custom';
+
+export interface PlatformPermissionSpec {
+  key: string;
+  label: string;
+  description: string;
+  defaultEnabled: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+}
+
+export interface PlatformDataPolicy {
+  docAccessMode: 'all-active' | 'selected';
+  allowedDocIds: string[];
+  maskPiiInLogs: boolean;
+  autoCaptureCrm: boolean;
+  retentionDays: 30 | 90 | 365;
+}
+
+export interface AgentActionPermission {
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface AgentForbiddenRule {
+  id: string;
+  label: string;
+  enabled: boolean;
+  isSystem?: boolean;
+}
+
+export interface AgentPolicyDoc {
+  userId: string;
+  agentId: string;
+  allowedActions: AgentActionPermission[];
+  forbiddenRules: AgentForbiddenRule[];
+  autonomyMode: AgentAutonomyMode;
+  customPersonaNote: string;
+  channelAccess: Record<string, AgentChannelAccessLevel>;
+  docAccessMode: 'all-active' | 'selected';
+  allowedDocIds: string[];
+  sensitiveAccess: {
+    financePricing: boolean;
+    hrSalary: boolean;
+    debtAccounting: boolean;
+  };
+  updatedAt: string;
+}
+
+export interface AgentScheduledTask {
+  id: string;
+  userId: string;
+  agentId: string;
+  connectionId?: string;
+  title: string;
+  taskType: ScheduledTaskType;
+  prompt: string;
+  scheduleType: ScheduleFrequency;
+  timeOfDay: string; // HH:mm in Asia/Ho_Chi_Minh
+  daysOfWeek?: number[]; // 0=CN, 1=T2 ... 6=T7
+  runAtDate?: string; // YYYY-MM-DD (for 'once')
+  intervalHours?: number; // 1, 2, 4, 6, 12 (for 'interval')
+  timezone: 'Asia/Ho_Chi_Minh';
+  requireApproval: boolean;
+  enabled: boolean;
+  lastRunAt?: string;
+  lastStatus?: 'success' | 'draft_pending' | 'failed';
+  lastOutput?: string;
+  nextRunAt?: string;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const SCHEDULED_TASK_TYPE_LABELS: Record<ScheduledTaskType, string> = {
+  auto_post: 'Soạn & đăng bài Fanpage tự động',
+  lead_followup: 'Bám đuổi khách hỏi chưa chốt',
+  inventory_check: 'Kiểm tra tồn kho & cảnh báo nhập hàng',
+  periodic_report: 'Tổng hợp báo cáo kinh doanh định kỳ',
+  debt_reminder: 'Nhắc lịch hẹn / công nợ đến hạn',
+  custom: 'Tác vụ tùy chỉnh theo hướng dẫn',
+};
+
+export const CHANNEL_ACCESS_LABELS: Record<AgentChannelAccessLevel, string> = {
+  none: 'Không truy cập',
+  read: 'Chỉ đọc dữ liệu',
+  reply: 'Đọc & Phản hồi khách',
+  full: 'Toàn quyền vận hành',
+};
+
+export function detectPlatformFamily(slugOrName: string): string {
+  const s = slugOrName.toLowerCase();
+  if (s.includes('facebook') || s.includes('fanpage') || s.includes('messenger')) return 'facebook';
+  if (s.includes('tiktok')) return 'tiktok-shop';
+  if (s.includes('shopee')) return 'shopee';
+  if (s.includes('zalo')) return 'zalo';
+  if (s.includes('sheet')) return 'google-sheets';
+  if (s.includes('gmail') || s.includes('mail')) return 'google-mail';
+  if (s.includes('instagram')) return 'instagram';
+  if (s.includes('widget') || s.includes('website') || s.includes('livechat')) return 'website-widget';
+  return 'generic';
+}
+
+export function getPlatformPermissionSpecs(slugOrName: string): PlatformPermissionSpec[] {
+  const family = detectPlatformFamily(slugOrName);
+  switch (family) {
+    case 'facebook':
+      return [
+        {
+          key: 'auto_reply_messenger',
+          label: 'Tự động trả lời tin nhắn Messenger 24/7',
+          description: 'AI tự động phản hồi inbox khách hàng theo tài liệu SOP đã cấp phép.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'auto_reply_comment',
+          label: 'Tự động trả lời bình luận dưới bài viết',
+          description: 'Phản hồi bình luận hỏi giá/tư vấn công khai và mời khách inbox.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'auto_post_feed',
+          label: 'Đăng bài trực tiếp lên bảng tin Fanpage',
+          description: 'Cho phép AI đăng bài theo lịch hẹn hoặc từ khung soạn bài.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+        {
+          key: 'read_inbox_crm',
+          label: 'Trích xuất SĐT & nhu cầu vào sổ khách hàng (CRM)',
+          description: 'Tự rút tên, SĐT và sản phẩm khách hỏi từ hội thoại.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'escalate_complaints',
+          label: 'Giữ ca khiếu nại / hoàn tiền cho quản lý duyệt',
+          description: 'Khi khách khiếu nại hoặc đòi hoàn tiền, AI chỉ ghi nhận và không tự cam kết đền bù.',
+          defaultEnabled: true,
+          riskLevel: 'high',
+        },
+      ];
+    case 'tiktok-shop':
+    case 'shopee':
+      return [
+        {
+          key: 'read_orders',
+          label: 'Đọc trạng thái đơn hàng & giao vận',
+          description: 'Theo dõi đơn mới, đơn chờ xác nhận và phát hiện đơn giao chậm.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'sync_inventory_alert',
+          label: 'Theo dõi tồn kho & cảnh báo sắp hết hàng',
+          description: 'Đọc số lượng SKU tồn và nhắc nhập hàng trước khi hết.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'auto_reply_buyer_chat',
+          label: 'Trả lời tin nhắn khách mua trên sàn',
+          description: 'Phản hồi câu hỏi về size, bảo hành, thời gian giao hàng.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+        {
+          key: 'modify_product_stock',
+          label: 'Cập nhật tồn kho / giá sản phẩm',
+          description: 'Tắt mặc định để đảm bảo an toàn; chỉ bật khi muốn AI đồng bộ kho tự động.',
+          defaultEnabled: false,
+          riskLevel: 'high',
+        },
+      ];
+    case 'zalo':
+    case 'instagram':
+    case 'website-widget':
+      return [
+        {
+          key: 'auto_reply_chat',
+          label: 'Tự động trả lời tin nhắn khách hàng 24/7',
+          description: 'Trả lời nhanh theo bảng giá, chính sách và SOP đang kích hoạt.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'capture_leads',
+          label: 'Ghi nhận thông tin liên hệ (Lead) vào CRM',
+          description: 'Tự động lưu SĐT, nhu cầu và sản phẩm khách quan tâm.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'send_followup',
+          label: 'Nhắn bám đuổi khách đã hỏi chưa chốt',
+          description: 'Gửi tin nhắc lịch sự sau khoảng thời gian khách chưa phản hồi.',
+          defaultEnabled: false,
+          riskLevel: 'medium',
+        },
+      ];
+    case 'google-sheets':
+      return [
+        {
+          key: 'read_sheet_data',
+          label: 'Đọc bảng giá, tồn kho & sổ công nợ từ Google Sheets',
+          description: 'Cho phép nhân sự AI đọc dữ liệu mới nhất để báo cáo & trả lời khách.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'append_crm_rows',
+          label: 'Tự động ghi thêm dòng đơn hàng / khách hàng mới',
+          description: 'Chỉ thêm dòng mới vào cuối bảng, không ghi đè dữ liệu cũ.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+        {
+          key: 'delete_or_overwrite_rows',
+          label: 'Chỉnh sửa / xóa dòng dữ liệu cũ',
+          description: 'Tắt mặc định để chống mất dữ liệu kế toán hoặc sổ khách hàng.',
+          defaultEnabled: false,
+          riskLevel: 'high',
+        },
+      ];
+    case 'google-mail':
+      return [
+        {
+          key: 'read_inbox_cv',
+          label: 'Đọc email khách hàng & CV ứng viên gửi đến',
+          description: 'Phân loại hộp thư, tóm tắt hồ sơ ứng viên và nhắc việc quan trọng.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'draft_replies',
+          label: 'Soạn sẵn email phản hồi / lịch hẹn phỏng vấn',
+          description: 'Chuẩn bị sẵn nội dung email đúng mẫu doanh nghiệp.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'send_email_directly',
+          label: 'Gửi email trực tiếp ra bên ngoài không cần duyệt',
+          description: 'Tắt mặc định nếu bạn muốn rà soát nội dung trước khi gửi.',
+          defaultEnabled: false,
+          riskLevel: 'high',
+        },
+      ];
+    default:
+      return [
+        {
+          key: 'read_events',
+          label: 'Đọc sự kiện & dữ liệu từ Webhook',
+          description: 'Nhận dữ liệu thời gian thực gửi về từ hệ thống ngoài.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'auto_respond',
+          label: 'Tự động gửi phản hồi hai chiều qua API',
+          description: 'Cho phép AI phản hồi hoặc cập nhật trạng thái ngược lại hệ thống nguồn.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+      ];
+  }
+}
+
+export function buildDefaultChannelPermissions(slugOrName: string): Record<string, boolean> {
+  const specs = getPlatformPermissionSpecs(slugOrName);
+  const out: Record<string, boolean> = {};
+  for (const s of specs) {
+    out[s.key] = s.defaultEnabled;
+  }
+  return out;
+}
+
+export function buildDefaultDataPolicy(): PlatformDataPolicy {
+  return {
+    docAccessMode: 'all-active',
+    allowedDocIds: [],
+    maskPiiInLogs: true,
+    autoCaptureCrm: true,
+    retentionDays: 90,
+  };
+}
+
+export function buildDefaultAgentPolicy(
+  userId: string,
+  agent: Pick<AgentRole, 'id' | 'department' | 'tasks' | 'humanApprovalNote'>,
+  existingAssignedConnectionIds: string[] = []
+): AgentPolicyDoc {
+  const allowedActions: AgentActionPermission[] = (agent.tasks || []).map((task, idx) => ({
+    key: `task_${idx + 1}`,
+    label: task,
+    description: 'Đầu việc tiêu chuẩn thuộc phạm vi chức năng của vị trí này.',
+    enabled: true,
+  }));
+
+  const deptGuardrails: Record<DepartmentId, string[]> = {
+    'sales-cskh': [
+      'Không tự ý giảm giá, tặng quà hoặc cam kết ưu đãi ngoài bảng giá SOP.',
+      'Không tự ý duyệt hoàn tiền, hủy đơn hoặc đền bù khiếu nại khi chưa có quản lý xác nhận.',
+      'Không tiết lộ thông tin cá nhân hoặc lịch sử mua hàng của khách này cho khách khác.',
+    ],
+    marketing: [
+      'Không đăng nội dung cam kết sai sự thật, công kích đối thủ hoặc vi phạm chính sách quảng cáo.',
+      'Không tự ý chạy ngân sách quảng cáo trả phí khi chưa được chủ phê duyệt.',
+      'Không spam tin nhắn bám đuổi quá tần suất cho phép.',
+    ],
+    data: [
+      'Không tự ý xóa, ghi đè hoặc xuất dữ liệu khách hàng ra bên ngoài hệ thống.',
+      'Không tự bịa số liệu báo cáo khi dữ liệu gốc chưa đầy đủ.',
+    ],
+    hr: [
+      'Không tự ý ra quyết định tuyển dụng, từ chối chính thức, kỷ luật hoặc sa thải nhân sự.',
+      'Không tiết lộ mức lương, thưởng hoặc hồ sơ cá nhân của nhân viên cho người không có thẩm quyền.',
+    ],
+    'ops-finance': [
+      'Không thay mặt kế toán ký duyệt chứng từ, lệnh chuyển khoản hoặc chốt công nợ cuối cùng.',
+      'Không tự ý thay đổi giá bán niêm yết hoặc tạo đơn nhập hàng chưa qua phê duyệt.',
+    ],
+    executive: [
+      'Không thay mặt Giám đốc/Chủ doanh nghiệp ký kết hợp đồng hay gửi cam kết pháp lý ra bên ngoài.',
+      'Chỉ tóm tắt, nhắc việc và soạn nháp văn bản để lãnh đạo phê duyệt cuối.',
+    ],
+    custom: [
+      'Không thực hiện các thao tác liên quan đến tiền bạc, hoàn tiền hoặc xóa dữ liệu khi chưa được duyệt.',
+      'Luôn tuân thủ nghiêm ngặt tài liệu SOP được cấp quyền cho vị trí này.',
+    ],
+  };
+
+  const baseRules = deptGuardrails[agent.department] || deptGuardrails.custom;
+  const forbiddenRules: AgentForbiddenRule[] = baseRules.map((label, idx) => ({
+    id: `sys_${idx + 1}`,
+    label,
+    enabled: true,
+    isSystem: true,
+  }));
+
+  if (agent.humanApprovalNote) {
+    forbiddenRules.push({
+      id: 'sys_human_boundary',
+      label: agent.humanApprovalNote,
+      enabled: true,
+      isSystem: true,
+    });
+  }
+
+  const channelAccess: Record<string, AgentChannelAccessLevel> = {};
+  for (const cid of existingAssignedConnectionIds) {
+    channelAccess[cid] = 'reply';
+  }
+
+  return {
+    userId,
+    agentId: agent.id,
+    allowedActions,
+    forbiddenRules,
+    autonomyMode:
+      agent.department === 'hr' || agent.department === 'ops-finance'
+        ? 'confirm-risky'
+        : 'autonomous',
+    customPersonaNote: '',
+    channelAccess,
+    docAccessMode: 'all-active',
+    allowedDocIds: [],
+    sensitiveAccess: {
+      financePricing: agent.department === 'ops-finance' || agent.department === 'executive',
+      hrSalary: agent.department === 'hr' || agent.department === 'executive',
+      debtAccounting: agent.department === 'ops-finance' || agent.department === 'executive',
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Checks if current time in Asia/Ho_Chi_Minh (UTC+7) falls within the chosen operating schedule.
+ */
+export function isWithinOperatingSchedule(schedule?: OperatingSchedule, now = new Date()): boolean {
+  if (!schedule || schedule === '24-7') return true;
+  const vnTime = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const hour = vnTime.getUTCHours();
+  const isBusinessHours = hour >= 8 && hour < 18;
+  if (schedule === 'business-hours') return isBusinessHours;
+  if (schedule === 'after-hours') return !isBusinessHours;
+  return true;
+}
+
+/**
+ * Masks Vietnamese phone numbers and 12-digit ID numbers when PII masking is enabled.
+ */
+export function maskSensitivePii(text: string): string {
+  if (!text) return text;
+  // Mask 12-digit CCCD first
+  let masked = text.replace(/\b(\d{3})\d{6}(\d{3})\b/g, '$1******$2');
+  // Mask 10-digit VN phone numbers (0xxxxxxxxx or +84xxxxxxxxx)
+  masked = masked.replace(/(?:\+84|0)(\d{2})\d{4}(\d{3})\b/g, '0$1****$2');
+  return masked;
+}
+
+/**
+ * Computes next run ISO timestamp (UTC) based on Asia/Ho_Chi_Minh (UTC+7) schedule config.
+ */
+export function computeNextRunAt(
+  task: Pick<
+    AgentScheduledTask,
+    'scheduleType' | 'timeOfDay' | 'daysOfWeek' | 'runAtDate' | 'intervalHours' | 'enabled'
+  >,
+  fromDate = new Date()
+): string | undefined {
+  if (!task.enabled) return undefined;
+
+  const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+  const [rawH, rawM] = (task.timeOfDay || '09:00').split(':').map((n) => Number(n));
+  const hour = Number.isFinite(rawH) ? Math.min(23, Math.max(0, rawH)) : 9;
+  const minute = Number.isFinite(rawM) ? Math.min(59, Math.max(0, rawM)) : 0;
+
+  if (task.scheduleType === 'interval') {
+    const hrs = Math.max(1, Math.min(24, Number(task.intervalHours) || 4));
+    return new Date(fromDate.getTime() + hrs * 60 * 60 * 1000).toISOString();
+  }
+
+  if (task.scheduleType === 'once') {
+    if (!task.runAtDate) return undefined;
+    const [y, m, d] = task.runAtDate.split('-').map(Number);
+    if (!y || !m || !d) return undefined;
+    const targetUtcMs = Date.UTC(y, m - 1, d, hour, minute, 0) - VN_OFFSET_MS;
+    if (targetUtcMs <= fromDate.getTime()) return undefined;
+    return new Date(targetUtcMs).toISOString();
+  }
+
+  const vnNow = new Date(fromDate.getTime() + VN_OFFSET_MS);
+  const startYear = vnNow.getUTCFullYear();
+  const startMonth = vnNow.getUTCMonth();
+  const startDay = vnNow.getUTCDate();
+
+  if (task.scheduleType === 'daily') {
+    let candidateUtcMs = Date.UTC(startYear, startMonth, startDay, hour, minute, 0) - VN_OFFSET_MS;
+    if (candidateUtcMs <= fromDate.getTime()) {
+      candidateUtcMs += 24 * 60 * 60 * 1000;
+    }
+    return new Date(candidateUtcMs).toISOString();
+  }
+
+  // Weekly
+  const validDays =
+    Array.isArray(task.daysOfWeek) && task.daysOfWeek.length > 0 ? task.daysOfWeek : [1, 3, 5];
+  for (let offset = 0; offset <= 7; offset++) {
+    const candidateVnMs = Date.UTC(startYear, startMonth, startDay + offset, hour, minute, 0);
+    const candidateUtcMs = candidateVnMs - VN_OFFSET_MS;
+    if (candidateUtcMs <= fromDate.getTime()) continue;
+    const vnDayOfWeek = new Date(candidateVnMs).getUTCDay();
+    if (validDays.includes(vnDayOfWeek)) {
+      return new Date(candidateUtcMs).toISOString();
+    }
+  }
+  return undefined;
+}
