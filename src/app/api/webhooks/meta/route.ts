@@ -85,6 +85,8 @@ export async function POST(request: Request) {
         const igAccessToken =
           typeof tokens?.accessToken === 'string' ? tokens.accessToken : '';
         if (!igAccessToken) continue;
+        const igGraphHost =
+          tokens?.apiHost === 'graph.facebook.com' ? 'graph.facebook.com' : 'graph.instagram.com';
 
         const user = await findUserById(conn.userId);
         if (!user || user.status !== 'active') continue;
@@ -203,7 +205,7 @@ export async function POST(request: Request) {
               continue;
             }
 
-            const sendRes = await fetch('https://graph.instagram.com/v21.0/me/messages', {
+            const sendRes = await fetch(`https://${igGraphHost}/v21.0/me/messages`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -285,7 +287,7 @@ export async function POST(request: Request) {
 
             if (canPublicReply) {
               const pubRes = await fetch(
-                `https://graph.instagram.com/v21.0/${encodeURIComponent(commentId)}/replies`,
+                `https://${igGraphHost}/v21.0/${encodeURIComponent(commentId)}/replies`,
                 {
                   method: 'POST',
                   headers: {
@@ -312,7 +314,7 @@ export async function POST(request: Request) {
             }
 
             if (canCommentToDm) {
-              const dmRes = await fetch('https://graph.instagram.com/v21.0/me/messages', {
+              const dmRes = await fetch(`https://${igGraphHost}/v21.0/me/messages`, {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',

@@ -125,6 +125,8 @@ export async function POST(request: Request) {
       const igUserId =
         (typeof tokens?.igUserId === 'string' && tokens.igUserId) || conn.providerAccountId || '';
       const igToken = typeof tokens?.accessToken === 'string' ? tokens.accessToken : '';
+      const igGraphHost =
+        tokens?.apiHost === 'graph.facebook.com' ? 'graph.facebook.com' : 'graph.instagram.com';
       if (!igUserId || !igToken) {
         return NextResponse.json(
           { error: 'Kênh Instagram này chưa có Access Token hợp lệ (cần kết nối qua Instagram Login).' },
@@ -134,7 +136,7 @@ export async function POST(request: Request) {
 
       // Step 1: Create media container
       const createRes = await fetch(
-        `https://graph.instagram.com/v21.0/${encodeURIComponent(igUserId)}/media`,
+        `https://${igGraphHost}/v21.0/${encodeURIComponent(igUserId)}/media`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -164,7 +166,7 @@ export async function POST(request: Request) {
 
       // Step 2: Publish container
       const pubRes = await fetch(
-        `https://graph.instagram.com/v21.0/${encodeURIComponent(igUserId)}/media_publish`,
+        `https://${igGraphHost}/v21.0/${encodeURIComponent(igUserId)}/media_publish`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

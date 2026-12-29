@@ -115,25 +115,33 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
     }
 
     case 'instagram': {
-      const configured = Boolean(
+      const unifiedConfigured = Boolean(
+        process.env.FACEBOOK_APP_ID &&
+          process.env.FACEBOOK_APP_SECRET &&
+          process.env.INSTAGRAM_LOGIN_CONFIG_ID
+      );
+      const legacyConfigured = Boolean(
         process.env.INSTAGRAM_APP_ID && process.env.INSTAGRAM_APP_SECRET
       );
+      const configured = unifiedConfigured || legacyConfigured;
       return {
         provider,
-        protocolLabel: 'Instagram Login OAuth 2.0',
+        protocolLabel: unifiedConfigured
+          ? 'Meta Unified Login (Instagram SUAT)'
+          : 'Instagram Login OAuth 2.0',
         buttonLabel: 'Đăng nhập Instagram 1-Click',
         personalFriendly: true,
-        accountEligibilityNote: 'Cá nhân bật miễn phí chế độ Creator (không cần GPKD)',
+        accountEligibilityNote: 'Cá nhân bật miễn phí chế độ Creator / Business (không cần GPKD)',
         scopes: [
-          'instagram_business_basic',
-          'instagram_business_manage_messages',
-          'instagram_business_manage_comments',
-          'instagram_business_content_publish',
+          'instagram_basic',
+          'instagram_manage_messages',
+          'instagram_manage_comments',
+          'instagram_content_publish',
         ],
-        envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
+        envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET', 'INSTAGRAM_LOGIN_CONFIG_ID'],
         configured,
         docsNote:
-          'Đăng nhập trực tiếp bằng Instagram Creator/Business (Long-lived Token 60 ngày, DM 24/7, Comment-to-DM và đăng ảnh/Reels).',
+          'Kết nối qua Meta Unified Login (System User Token không hết hạn, hỗ trợ DM 24/7, Comment-to-DM và đăng ảnh/Reels).',
         autoConnectType: 'oauth',
       };
     }
@@ -313,6 +321,20 @@ export function buildAuthorizeUrl(input: {
   }
 
   if (provider === 'instagram') {
+    const fbAppId = process.env.FACEBOOK_APP_ID?.trim();
+    const igConfigId = process.env.INSTAGRAM_LOGIN_CONFIG_ID?.trim();
+    if (fbAppId && igConfigId) {
+      // Meta Unified Login for Instagram (SUAT — never expires)
+      const params = new URLSearchParams({
+        client_id: fbAppId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        config_id: igConfigId,
+        override_default_response_type: 'true',
+        state,
+      });
+      return `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`;
+    }
     const igAppId = process.env.INSTAGRAM_APP_ID;
     if (!igAppId) return null;
     const params = new URLSearchParams({

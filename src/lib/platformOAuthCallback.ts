@@ -209,59 +209,136 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
 
       tokenBundle = { userAccessToken: tokenJson.access_token };
     } else if (saved.provider === 'instagram') {
-      const igAppId = process.env.INSTAGRAM_APP_ID || '';
-      const igAppSecret = process.env.INSTAGRAM_APP_SECRET || '';
-      const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: igAppId,
-          client_secret: igAppSecret,
-          grant_type: 'authorization_code',
-          redirect_uri: redirectUri,
-          code,
-        }),
-      });
-      const tokenJson = await tokenRes.json();
-      if (!tokenRes.ok || !tokenJson.access_token) {
-        return failRedirect('instagram_token_exchange_failed');
-      }
+      const fbAppId = process.env.FACEBOOK_APP_ID?.trim() || '';
+      const fbAppSecret = process.env.FACEBOOK_APP_SECRET?.trim() || '';
+      const igConfigId = process.env.INSTAGRAM_LOGIN_CONFIG_ID?.trim() || '';
 
-      // Exchange 1-hour short-lived token for 60-day Long-lived Instagram token
-      let finalAccessToken = String(tokenJson.access_token);
-      let expiresInSec = 3600;
-      try {
-        const llUrl = new URL('https://graph.instagram.com/access_token');
-        llUrl.searchParams.set('grant_type', 'ig_exchange_token');
-        llUrl.searchParams.set('client_secret', igAppSecret);
-        llUrl.searchParams.set('access_token', finalAccessToken);
-        const llRes = await fetch(llUrl.toString());
-        const llJson = await llRes.json().catch(() => ({}));
-        if (llRes.ok && typeof llJson.access_token === 'string') {
-          finalAccessToken = llJson.access_token;
-          if (typeof llJson.expires_in === 'number') {
-            expiresInSec = llJson.expires_in;
-          } else {
-            expiresInSec = 60 * 24 * 3600;
+      if (fbAppId && fbAppSecret && igConfigId) {
+        // Meta Unified Login (Instagram Business / Creator via SUAT)
+        const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
+        tokenUrl.searchParams.set('client_id', fbAppId);
+        tokenUrl.searchParams.set('client_secret', fbAppSecret);
+        tokenUrl.searchParams.set('redirect_uri', redirectUri);
+        tokenUrl.searchParams.set('code', code);
+
+        const tokenRes = await fetch(tokenUrl.toString());
+        const tokenJson = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          return failRedirect(tokenJson?.error?.message || 'instagram_unified_token_failed');
+        }
+
+        const suatToken = String(tokenJson.access_token);
+        const igAccounts: Array<{ id: string; username: string }> = [];
+
+        // Discover Instagram Business/Creator accounts via linked Pages
+        const pagesRes = await fetch(
+          `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,name}&limit=50&access_token=${encodeURIComponent(suatToken)}`
+        );
+        const pagesJson = await pagesRes.json().catch(() => ({}));
+        if (Array.isArray(pagesJson.data)) {
+          for (const p of pagesJson.data) {
+            const ig = p?.instagram_business_account;
+            if (ig?.id) {
+              igAccounts.push({
+                id: String(ig.id),
+                username: ig.username || ig.name || p.name || `IG-${ig.id}`,
+              });
+            }
           }
         }
-      } catch {
-        // Keep short-lived token as fallback
-      }
 
-      const meRes = await fetch(
-        `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,account_type&access_token=${encodeURIComponent(finalAccessToken)}`
-      );
-      const meJson = await meRes.json().catch(() => ({}));
-      accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Professional';
-      providerAccountId = String(meJson.user_id || meJson.id || tokenJson.user_id || '');
-      webhookSubscribed = true;
-      tokenExpiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
-      tokenBundle = {
-        accessToken: finalAccessToken,
-        igUserId: providerAccountId,
-        username: meJson.username || '',
-      };
+        if (igAccounts.length > 0) {
+          const savedIds: string[] = [];
+          for (const ig of igAccounts) {
+            const enc = encryptTokenPayload({
+              accessToken: suatToken,
+              igUserId: ig.id,
+              username: ig.username,
+              apiHost: 'graph.facebook.com',
+            });
+            const up = await upsertClientConnection({
+              user: auth.user,
+              platformId: platform.id,
+              accountLabel: ig.username.startsWith('@') ? ig.username : `@${ig.username}`,
+              providerAccountId: ig.id,
+              authMethod: 'oauth',
+              scopes: descriptor.scopes,
+              webhookSubscribed: true,
+              encryptedTokens: enc,
+              assignedAgentIds: auth.user.activeAgentIds.slice(0, 1),
+            });
+            if (up.ok) savedIds.push(up.connection.id);
+          }
+
+          const query =
+            savedIds.length > 1
+              ? `connected=${encodeURIComponent(platform.id)}&pickPages=${encodeURIComponent(savedIds.join(','))}`
+              : `connected=${encodeURIComponent(platform.id)}`;
+          const res = NextResponse.redirect(`${origin}/workspace/kenh-ket-noi?${query}`);
+          res.cookies.delete(PLATFORM_OAUTH_COOKIE);
+          return res;
+        }
+
+        // Fallback if token was granted directly without linked Page
+        accountLabel = 'Instagram Business (Unified)';
+        providerAccountId = `IG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+        webhookSubscribed = true;
+        tokenBundle = {
+          accessToken: suatToken,
+          igUserId: providerAccountId,
+          apiHost: 'graph.facebook.com',
+        };
+      } else {
+        const igAppId = process.env.INSTAGRAM_APP_ID || '';
+        const igAppSecret = process.env.INSTAGRAM_APP_SECRET || '';
+        const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: igAppId,
+            client_secret: igAppSecret,
+            grant_type: 'authorization_code',
+            redirect_uri: redirectUri,
+            code,
+          }),
+        });
+        const tokenJson = await tokenRes.json();
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          return failRedirect('instagram_token_exchange_failed');
+        }
+
+        let finalAccessToken = String(tokenJson.access_token);
+        let expiresInSec = 3600;
+        try {
+          const llUrl = new URL('https://graph.instagram.com/access_token');
+          llUrl.searchParams.set('grant_type', 'ig_exchange_token');
+          llUrl.searchParams.set('client_secret', igAppSecret);
+          llUrl.searchParams.set('access_token', finalAccessToken);
+          const llRes = await fetch(llUrl.toString());
+          const llJson = await llRes.json().catch(() => ({}));
+          if (llRes.ok && typeof llJson.access_token === 'string') {
+            finalAccessToken = llJson.access_token;
+            expiresInSec = typeof llJson.expires_in === 'number' ? llJson.expires_in : 60 * 24 * 3600;
+          }
+        } catch {
+          // Keep short-lived token as fallback
+        }
+
+        const meRes = await fetch(
+          `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,account_type&access_token=${encodeURIComponent(finalAccessToken)}`
+        );
+        const meJson = await meRes.json().catch(() => ({}));
+        accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Professional';
+        providerAccountId = String(meJson.user_id || meJson.id || tokenJson.user_id || '');
+        webhookSubscribed = true;
+        tokenExpiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
+        tokenBundle = {
+          accessToken: finalAccessToken,
+          igUserId: providerAccountId,
+          username: meJson.username || '',
+          apiHost: 'graph.instagram.com',
+        };
+      }
     } else if (saved.provider === 'zalo') {
       const appId = process.env.ZALO_APP_ID || '';
       const appSecret = process.env.ZALO_APP_SECRET || '';
