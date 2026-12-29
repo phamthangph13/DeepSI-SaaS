@@ -214,7 +214,7 @@ export function PlatformLiveHub({
   const isGoogleFamily = platformFamily === 'google-mail' || platformFamily === 'google-sheets';
 
   const defaultSubView =
-    platformFamily === 'facebook'
+    platformFamily === 'facebook' || platformFamily === 'zalo'
       ? 'inbox'
       : platformFamily === 'instagram'
         ? 'posts'
@@ -416,7 +416,7 @@ export function PlatformLiveHub({
         setBusyKey(null);
       }
     },
-    [connection.id, applyLivePayload, gmailFolder, gmailQuery, driveFilter, driveQuery]
+    [connection.id, applyLivePayload, gmailFolder, gmailQuery, driveFilter, driveQuery, tiktokOrderStatus]
   );
 
   // Initial / tab-switch fetch
@@ -526,7 +526,12 @@ export function PlatformLiveHub({
     setApiError('');
     setNotice('');
     try {
-      const action = platformFamily === 'instagram' ? 'reply_ig_dm' : 'reply_messenger';
+      const action =
+        platformFamily === 'instagram'
+          ? 'reply_ig_dm'
+          : platformFamily === 'zalo'
+            ? 'reply_zalo'
+            : 'reply_messenger';
       const { ok, data } = await callLivePost({
         action,
         recipientId: selectedConv.customerId,
@@ -903,6 +908,20 @@ export function PlatformLiveHub({
                 Google Drive (PDF / Ảnh / Video)
               </button>
             </>
+          )}
+
+          {platformFamily === 'zalo' && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setSubView('inbox');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold bg-[#0284C7] text-white"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Hộp thư Zalo OA
+            </button>
           )}
 
           {platformFamily === 'tiktok-shop' && (

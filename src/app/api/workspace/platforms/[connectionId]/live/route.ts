@@ -10,6 +10,7 @@ import { decryptTokenPayload, encryptTokenPayload } from '@/lib/platformOAuth';
 import { generateCustomerReply } from '@/lib/aiEngine';
 import { getDb } from '@/lib/mongodb';
 import { callTikTokShopApi, fetchTikTokAuthorizedShops } from '@/lib/tiktokShopApi';
+import { callZaloOaApi, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
 
 interface MediaAttachment {
   id: string;
@@ -1298,7 +1299,131 @@ export async function GET(
     });
   }
 
-  // ==================== 5. SHOPEE / ZALO / WEBSITE ====================
+  // ==================== 5. ZALO OFFICIAL ACCOUNT ====================
+  if (family === 'zalo') {
+    if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) {
+      return NextResponse.json({
+        ok: true,
+        family,
+        needsReconnect: true,
+        notice:
+          'Zalo OA này chưa có OAuth v4 Token. Bấm "Cấp quyền lại" để đồng bộ hộp thư và trả lời khách hàng trực tiếp.',
+        conversations: [],
+      });
+    }
+
+    const recentRes = await callZaloOaApi<
+      Array<{
+        msg_id?: string;
+        src?: number; // 1 = from user, 0 = from OA
+        time?: number;
+        type?: string;
+        message?: string;
+        url?: string;
+        thumb?: string;
+        from_id?: string;
+        to_id?: string;
+        from_display_name?: string;
+        to_display_name?: string;
+      }>
+    >({
+      url: `https://openapi.zalo.me/v2.0/oa/listrecentchat?data=${encodeURIComponent(JSON.stringify({ offset: 0, count: 10 }))}`,
+      method: 'GET',
+      connectionId: conn.id,
+      tokenBundle: tokens,
+    });
+
+    if (!recentRes.ok) {
+      return NextResponse.json({
+        ok: true,
+        family,
+        apiError: `Zalo OA API (${recentRes.errorCode}): ${recentRes.message}`,
+        conversations: [],
+      });
+    }
+
+    const list = Array.isArray(recentRes.data) ? recentRes.data : [];
+    const byCustomer = new Map<
+      string,
+      {
+        id: string;
+        customerId: string;
+        customerName: string;
+        snippet: string;
+        updatedAt: string;
+        messages: Array<{
+          id: string;
+          text: string;
+          attachments: MediaAttachment[];
+          fromName: string;
+          fromId: string;
+          isPage: boolean;
+          createdAt: string;
+        }>;
+      }
+    >();
+
+    for (const item of list) {
+      const isPage = item.src === 0;
+      const customerId = isPage ? String(item.to_id || '') : String(item.from_id || '');
+      const customerName = isPage
+        ? item.to_display_name || `Khách Zalo #${customerId.slice(-6)}`
+        : item.from_display_name || `Khách Zalo #${customerId.slice(-6)}`;
+      if (!customerId) continue;
+
+      const attachments: MediaAttachment[] = [];
+      if (item.url) {
+        const kind: MediaAttachment['kind'] =
+          item.type === 'photo' || item.type === 'sticker' || item.type === 'gif'
+            ? 'image'
+            : item.type === 'video'
+              ? 'video'
+              : item.type === 'audio'
+                ? 'audio'
+                : classifyMimeKind(undefined, item.url);
+        attachments.push({
+          id: `${item.msg_id || customerId}-att`,
+          kind,
+          url: item.url,
+          thumbnailUrl: item.thumb || item.url,
+          name: item.type || 'Đính kèm Zalo',
+        });
+      }
+
+      const msg = {
+        id: item.msg_id || `${customerId}-${item.time || 0}`,
+        text: item.message || '',
+        attachments,
+        fromName: isPage ? conn.accountLabel : customerName,
+        fromId: isPage ? conn.providerAccountId || 'oa' : customerId,
+        isPage,
+        createdAt: item.time ? new Date(item.time).toISOString() : '',
+      };
+
+      const existing = byCustomer.get(customerId);
+      if (existing) {
+        existing.messages.push(msg);
+      } else {
+        byCustomer.set(customerId, {
+          id: customerId,
+          customerId,
+          customerName,
+          snippet: msg.text || (attachments.length ? '[Đính kèm ảnh/tệp Zalo]' : ''),
+          updatedAt: msg.createdAt,
+          messages: [msg],
+        });
+      }
+    }
+
+    const conversations = Array.from(byCustomer.values()).map((c) => ({
+      ...c,
+      messages: c.messages.reverse(),
+    }));
+
+    return NextResponse.json({ ok: true, family, conversations });
+  }
+
+  // ==================== 6. SHOPEE / WEBSITE ====================
   const events = await listUserSocialEvents(auth.user.id, { connectionId: conn.id, limit: 25 });
   return NextResponse.json({
     ok: true,
@@ -1404,6 +1529,40 @@ export async function POST(
         );
       }
       return NextResponse.json({ ok: true, messageId: sendJson.message_id });
+    }
+
+    // 2B. Manual Zalo OA Customer Service Reply
+    if (action === 'reply_zalo' && family === 'zalo') {
+      const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!recipientId || !message) {
+        return NextResponse.json({ error: 'Thiếu người nhận hoặc nội dung tin nhắn Zalo.' }, { status: 400 });
+      }
+      const sendRes = await sendZaloCustomerMessage({
+        userId: recipientId,
+        text: message,
+        connectionId: conn.id,
+        tokenBundle: tokens,
+      });
+      await recordSocialAutomationEvent({
+        userId: auth.user.id,
+        connectionId: conn.id,
+        platformName: conn.accountLabel,
+        kind: 'messenger_reply',
+        incomingText: '[Thủ công bởi quản trị viên]',
+        outputText: message,
+        externalId: sendRes.data?.message_id,
+        provider: 'manual-ui',
+        status: sendRes.ok ? 'success' : 'failed',
+        errorMessage: sendRes.ok ? undefined : `Zalo (${sendRes.errorCode}): ${sendRes.message}`,
+      });
+      if (!sendRes.ok) {
+        return NextResponse.json(
+          { error: `Zalo OA từ chối gửi tin (${sendRes.errorCode}): ${sendRes.message}` },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ ok: true, messageId: sendRes.data?.message_id });
     }
 
     // 3. Manual Comment Reply (Facebook or Instagram)

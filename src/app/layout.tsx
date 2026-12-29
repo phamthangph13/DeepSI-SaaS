@@ -41,6 +41,9 @@ export const metadata: Metadata = {
     type: 'website',
     locale: 'vi_VN',
   },
+  other: {
+    'zalo-platform-site-verification': 'RSESEBln7I5g-iPux_n3HpNZvsxPbZKpDpCt',
+  },
 };
 
 export default function RootLayout({
