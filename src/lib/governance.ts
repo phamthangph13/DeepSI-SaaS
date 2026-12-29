@@ -108,6 +108,7 @@ export function detectPlatformFamily(slugOrName: string): string {
   if (s.includes('tiktok')) return 'tiktok-shop';
   if (s.includes('shopee')) return 'shopee';
   if (s.includes('zalo')) return 'zalo';
+  if (s.includes('telegram') || s.includes('tg')) return 'telegram';
   if (s.includes('sheet')) return 'google-sheets';
   if (s.includes('gmail') || s.includes('mail')) return 'google-mail';
   if (s.includes('instagram')) return 'instagram';
@@ -119,6 +120,32 @@ export function getPlatformPermissionSpecs(slugOrName: string): PlatformPermissi
   const family = detectPlatformFamily(slugOrName);
   switch (family) {
     case 'facebook':
+    case 'telegram':
+      if (family === 'telegram') {
+        return [
+          {
+            key: 'auto_reply_dm',
+            label: 'Tự động trả lời tin nhắn khách hàng trên Bot/Group Telegram 24/7',
+            description: 'AI tự động phản hồi tin nhắn theo tài liệu SOP đã cấp phép.',
+            defaultEnabled: true,
+            riskLevel: 'low',
+          },
+          {
+            key: 'telegram_workflow_builder',
+            label: 'Cho phép tạo & điều khiển Agent Workflow ngay qua Telegram',
+            description: 'Gõ /create, /workflows hoặc nhắn tự nhiên trên Telegram để tạo & bật/tắt sơ đồ Agent.',
+            defaultEnabled: true,
+            riskLevel: 'medium',
+          },
+          {
+            key: 'notify_group_orders',
+            label: 'Bắn thông báo đơn hàng / cảnh báo về Group Telegram nội bộ',
+            description: 'Tự gửi tóm tắt đơn chốt, khách VIP hoặc ca cần xử lý vào nhóm.',
+            defaultEnabled: true,
+            riskLevel: 'low',
+          },
+        ];
+      }
       return [
         {
           key: 'auto_reply_messenger',

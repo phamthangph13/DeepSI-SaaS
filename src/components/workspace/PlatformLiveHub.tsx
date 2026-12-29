@@ -214,7 +214,7 @@ export function PlatformLiveHub({
   const isGoogleFamily = platformFamily === 'google-mail' || platformFamily === 'google-sheets';
 
   const defaultSubView =
-    platformFamily === 'facebook' || platformFamily === 'zalo'
+    platformFamily === 'facebook' || platformFamily === 'zalo' || platformFamily === 'telegram'
       ? 'inbox'
       : platformFamily === 'instagram'
         ? 'posts'
@@ -531,7 +531,9 @@ export function PlatformLiveHub({
           ? 'reply_ig_dm'
           : platformFamily === 'zalo'
             ? 'reply_zalo'
-            : 'reply_messenger';
+            : platformFamily === 'telegram'
+              ? 'reply_telegram'
+              : 'reply_messenger';
       const { ok, data } = await callLivePost({
         action,
         recipientId: selectedConv.customerId,
@@ -921,6 +923,20 @@ export function PlatformLiveHub({
             >
               <MessageSquare className="h-3.5 w-3.5" />
               Hộp thư Zalo OA
+            </button>
+          )}
+
+          {platformFamily === 'telegram' && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setSubView('inbox');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold bg-[#0284C7] text-white"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Hộp thư Telegram &amp; Lệnh Workflow
             </button>
           )}
 

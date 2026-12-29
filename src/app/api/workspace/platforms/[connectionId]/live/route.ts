@@ -11,6 +11,12 @@ import { generateCustomerReply } from '@/lib/aiEngine';
 import { getDb } from '@/lib/mongodb';
 import { callTikTokShopApi, fetchTikTokAuthorizedShops } from '@/lib/tiktokShopApi';
 import { callZaloOaApi, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
+import {
+  fetchTelegramFileBinary,
+  listTelegramMessages,
+  sendTelegramMessage,
+  storeTelegramMessage,
+} from '@/lib/telegramApi';
 
 interface MediaAttachment {
   id: string;
@@ -1423,7 +1429,111 @@ export async function GET(
     return NextResponse.json({ ok: true, family, conversations });
   }
 
-  // ==================== 6. SHOPEE / WEBSITE ====================
+  // ==================== 6. TELEGRAM BOT & WORKFLOW ====================
+  if (family === 'telegram') {
+    const botToken =
+      (typeof tokens.botToken === 'string' && tokens.botToken) ||
+      (tokens.mode === 'deep-link' ? process.env.TELEGRAM_MASTER_BOT_TOKEN?.trim() || '' : '');
+
+    if (view === 'telegram_file') {
+      const fileId = sp.get('fileId') || '';
+      const mimeType = sp.get('mimeType') || 'application/octet-stream';
+      const filename = (sp.get('filename') || 'telegram-file').replace(/["\r\n]/g, '');
+      const download = sp.get('download') === '1';
+      if (!fileId || !botToken) {
+        return NextResponse.json({ error: 'Thiếu fileId hoặc Bot Token.' }, { status: 400 });
+      }
+      const fetched = await fetchTelegramFileBinary(botToken, fileId);
+      if (!fetched.ok || !fetched.buffer) {
+        return NextResponse.json({ error: 'Không thể tải tệp từ Telegram.' }, { status: 400 });
+      }
+      return new Response(fetched.buffer, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+
+    const stored = await listTelegramMessages({
+      userId: auth.user.id,
+      connectionId: conn.id,
+      limit: 150,
+    });
+
+    const baseProxy = `/api/workspace/platforms/${encodeURIComponent(conn.id)}/live?view=telegram_file`;
+    const byChat = new Map<
+      string,
+      {
+        id: string;
+        customerId: string;
+        customerName: string;
+        snippet: string;
+        updatedAt: string;
+        messages: Array<{
+          id: string;
+          text: string;
+          attachments: MediaAttachment[];
+          fromName: string;
+          fromId: string;
+          isPage: boolean;
+          createdAt: string;
+        }>;
+      }
+    >();
+
+    for (const m of stored) {
+      const atts: MediaAttachment[] = (m.attachments || []).map((a) => ({
+        id: a.id,
+        kind: a.kind,
+        url: `${baseProxy}&fileId=${encodeURIComponent(a.fileId)}&mimeType=${encodeURIComponent(a.mimeType || 'application/octet-stream')}&filename=${encodeURIComponent(a.name)}`,
+        name: a.name,
+        mimeType: a.mimeType,
+        size: a.size,
+      }));
+      const msgObj = {
+        id: m.id,
+        text: m.text,
+        attachments: atts,
+        fromName: m.fromName,
+        fromId: m.fromId,
+        isPage: m.isBot,
+        createdAt: m.createdAt,
+      };
+      const existing = byChat.get(m.chatId);
+      if (existing) {
+        existing.messages.push(msgObj);
+      } else {
+        byChat.set(m.chatId, {
+          id: m.chatId,
+          customerId: m.chatId,
+          customerName: m.chatTitle || m.fromName,
+          snippet: m.text || (atts.length ? `[Đính kèm: ${atts[0].name}]` : ''),
+          updatedAt: m.createdAt,
+          messages: [msgObj],
+        });
+      }
+    }
+
+    const conversations = Array.from(byChat.values()).map((c) => ({
+      ...c,
+      messages: c.messages.reverse(),
+    }));
+
+    return NextResponse.json({
+      ok: true,
+      family,
+      notice:
+        conversations.length === 0
+          ? 'Mở Telegram và nhắn tin cho Bot của bạn (hoặc gõ /create để tạo Agent Workflow ngay trong Telegram) — hội thoại sẽ tự động hiện tại đây!'
+          : undefined,
+      conversations,
+    });
+  }
+
+  // ==================== 7. SHOPEE / WEBSITE ====================
   const events = await listUserSocialEvents(auth.user.id, { connectionId: conn.id, limit: 25 });
   return NextResponse.json({
     ok: true,
@@ -1563,6 +1673,50 @@ export async function POST(
         );
       }
       return NextResponse.json({ ok: true, messageId: sendRes.data?.message_id });
+    }
+
+    // 2C. Manual Telegram Bot Reply
+    if (action === 'reply_telegram' && family === 'telegram') {
+      const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      const botToken =
+        (typeof tokens.botToken === 'string' && tokens.botToken) ||
+        (tokens.mode === 'deep-link' ? process.env.TELEGRAM_MASTER_BOT_TOKEN?.trim() || '' : '');
+
+      if (!recipientId || !message || !botToken) {
+        return NextResponse.json(
+          { error: 'Thiếu chatId, nội dung hoặc Telegram Bot Token.' },
+          { status: 400 }
+        );
+      }
+      const sent = await sendTelegramMessage({
+        botToken,
+        chatId: recipientId,
+        text: message,
+      });
+      if (sent.ok) {
+        await storeTelegramMessage({
+          id: `tg-ui-${sent.result?.message_id || Date.now()}`,
+          userId: auth.user.id,
+          connectionId: conn.id,
+          chatId: recipientId,
+          chatTitle: recipientId,
+          chatType: 'private',
+          fromId: String(tokens.botId || 'bot'),
+          fromName: conn.accountLabel,
+          isBot: true,
+          text: message,
+          attachments: [],
+          createdAt: new Date().toISOString(),
+        });
+      }
+      if (!sent.ok) {
+        return NextResponse.json(
+          { error: sent.description || 'Telegram từ chối gửi tin nhắn.' },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ ok: true, messageId: sent.result?.message_id });
     }
 
     // 3. Manual Comment Reply (Facebook or Instagram)

@@ -4,6 +4,7 @@ export type OAuthProviderKey =
   | 'facebook'
   | 'instagram'
   | 'zalo'
+  | 'telegram'
   | 'google-sheets'
   | 'google-mail'
   | 'shopee'
@@ -77,6 +78,7 @@ export function resolveProviderKey(platformSlug: string): OAuthProviderKey {
   if (s.includes('facebook') || s.includes('messenger')) return 'facebook';
   if (s.includes('instagram') || s.includes('ig')) return 'instagram';
   if (s.includes('zalo')) return 'zalo';
+  if (s.includes('telegram') || s.includes('tg')) return 'telegram';
   if (s.includes('sheet') || s.includes('crm') || s.includes('drive')) return 'google-sheets';
   if (s.includes('email') || s.includes('gmail') || s.includes('hrm')) return 'google-mail';
   if (s.includes('shopee')) return 'shopee';
@@ -160,6 +162,23 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
         docsNote:
           'Sinh PKCE code_challenge (SHA-256) chuyển hướng oauth.zaloapp.com/v4/oa/permission và tự làm mới Refresh Token (Zalo không cấp API cho nick cá nhân).',
         autoConnectType: 'oauth',
+      };
+    }
+
+    case 'telegram': {
+      const masterConfigured = Boolean(process.env.TELEGRAM_MASTER_BOT_TOKEN);
+      return {
+        provider,
+        protocolLabel: 'Telegram Bot API (Deep Link 1-Click + @BotFather)',
+        buttonLabel: 'Kết nối Telegram 1-Click',
+        personalFriendly: true,
+        accountEligibilityNote: 'Cá nhân & doanh nghiệp dùng miễn phí 100% (không cần GPKD)',
+        scopes: ['bot.messages', 'bot.media', 'workflow.create', 'group.alerts'],
+        envKeys: masterConfigured ? [] : ['TELEGRAM_MASTER_BOT_TOKEN'],
+        configured: true,
+        docsNote:
+          'Hỗ trợ cả 2 chế độ: kết nối Bot riêng (@BotFather tự cài Webhook bảo mật) và Deep Link 1-Click để tạo/điều khiển Agent Workflow ngay trong Telegram.',
+        autoConnectType: 'quick',
       };
     }
 
