@@ -167,19 +167,23 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
       const configured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
       return {
         provider,
-        protocolLabel: 'Google OAuth 2.0 (Offline Token)',
+        protocolLabel: 'Google Workspace OAuth 2.0 (Sheets + Drive + Gmail)',
         buttonLabel: 'Đăng nhập Google 1-Click',
         personalFriendly: true,
-        accountEligibilityNote: 'Dùng trực tiếp Gmail cá nhân (@gmail.com)',
+        accountEligibilityNote: 'Dùng trực tiếp Gmail cá nhân (@gmail.com) hoặc Google Workspace',
         scopes: [
           'openid',
           'email',
+          'profile',
           'https://www.googleapis.com/auth/spreadsheets',
-          'https://www.googleapis.com/auth/drive.file',
+          'https://www.googleapis.com/auth/drive.readonly',
+          'https://www.googleapis.com/auth/gmail.modify',
+          'https://www.googleapis.com/auth/gmail.send',
         ],
         envKeys: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
         configured,
-        docsNote: 'Cấp quyền ghi sổ đơn hàng, khách hàng và công nợ tự động 24/7 vào Google Sheets.',
+        docsNote:
+          'Đồng bộ toàn bộ Google Sheets, Google Drive (PDF/Ảnh/Tài liệu) và hộp thư Gmail tự động 24/7.',
         autoConnectType: 'oauth',
       };
     }
@@ -188,19 +192,23 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
       const configured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
       return {
         provider,
-        protocolLabel: 'Google Workspace / Gmail OAuth 2.0',
-        buttonLabel: 'Đăng nhập Gmail 1-Click',
+        protocolLabel: 'Google Workspace OAuth 2.0 (Gmail + Sheets + Drive)',
+        buttonLabel: 'Đăng nhập Google / Gmail 1-Click',
         personalFriendly: true,
         accountEligibilityNote: 'Dùng trực tiếp Gmail cá nhân hoặc Email công ty',
         scopes: [
           'openid',
           'email',
-          'https://www.googleapis.com/auth/gmail.readonly',
+          'profile',
+          'https://www.googleapis.com/auth/gmail.modify',
           'https://www.googleapis.com/auth/gmail.send',
+          'https://www.googleapis.com/auth/spreadsheets',
+          'https://www.googleapis.com/auth/drive.readonly',
         ],
         envKeys: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
         configured,
-        docsNote: 'Đọc CV ứng viên gửi về email tuyển dụng và tự gửi lịch hẹn phỏng vấn.',
+        docsNote:
+          'Đọc đầy đủ hộp thư (Inbox, All Mail, Spam, Trash, PDF/Media đính kèm), gửi email và kết nối Google Sheets & Drive.',
         autoConnectType: 'oauth',
       };
     }
@@ -363,15 +371,21 @@ export function buildAuthorizeUrl(input: {
   if (provider === 'google-sheets' || provider === 'google-mail') {
     const clientId = process.env.GOOGLE_CLIENT_ID;
     if (!clientId) return null;
-    const scope =
-      provider === 'google-sheets'
-        ? 'openid email profile https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file'
-        : 'openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send';
+    const scope = [
+      'openid',
+      'email',
+      'profile',
+      'https://www.googleapis.com/auth/gmail.modify',
+      'https://www.googleapis.com/auth/gmail.send',
+      'https://www.googleapis.com/auth/spreadsheets',
+      'https://www.googleapis.com/auth/drive.readonly',
+    ].join(' ');
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
       access_type: 'offline',
+      include_granted_scopes: 'true',
       prompt: 'consent',
       scope,
       state,

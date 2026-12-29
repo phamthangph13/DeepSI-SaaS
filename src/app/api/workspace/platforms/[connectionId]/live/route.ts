@@ -10,6 +10,106 @@ import { decryptTokenPayload, encryptTokenPayload } from '@/lib/platformOAuth';
 import { generateCustomerReply } from '@/lib/aiEngine';
 import { getDb } from '@/lib/mongodb';
 
+interface MediaAttachment {
+  id: string;
+  kind: 'image' | 'video' | 'audio' | 'pdf' | 'file' | 'link';
+  url: string;
+  thumbnailUrl?: string;
+  name?: string;
+  mimeType?: string;
+  size?: number;
+}
+
+interface GmailPart {
+  partId?: string;
+  mimeType?: string;
+  filename?: string;
+  headers?: Array<{ name: string; value: string }>;
+  body?: { size?: number; data?: string; attachmentId?: string };
+  parts?: GmailPart[];
+}
+
+interface ParsedGmailAttachment {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  contentId?: string;
+  isInline: boolean;
+}
+
+function decodeBase64Url(input: string): Buffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + pad, 'base64');
+}
+
+function classifyMimeKind(mimeType?: string, filename?: string): MediaAttachment['kind'] {
+  const m = (mimeType || '').toLowerCase();
+  const f = (filename || '').toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/.test(f)) return 'image';
+  if (m.startsWith('video/') || /\.(mp4|mov|webm|m4v|avi)$/.test(f)) return 'video';
+  if (m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac)$/.test(f)) return 'audio';
+  if (m === 'application/pdf' || f.endsWith('.pdf')) return 'pdf';
+  return 'file';
+}
+
+function parseGmailPayload(root?: GmailPart): {
+  htmlBody: string;
+  textBody: string;
+  attachments: ParsedGmailAttachment[];
+} {
+  let htmlBody = '';
+  let textBody = '';
+  const attachments: ParsedGmailAttachment[] = [];
+
+  const walk = (part?: GmailPart) => {
+    if (!part) return;
+    const mime = (part.mimeType || '').toLowerCase();
+    const headers = part.headers || [];
+    const getH = (n: string) =>
+      headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+    const disposition = getH('Content-Disposition').toLowerCase();
+    const contentId = getH('Content-ID').replace(/^<|>$/g, '').trim();
+
+    if (part.body?.attachmentId) {
+      attachments.push({
+        attachmentId: part.body.attachmentId,
+        filename: part.filename || (mime === 'application/pdf' ? 'document.pdf' : 'attachment'),
+        mimeType: part.mimeType || 'application/octet-stream',
+        size: part.body.size || 0,
+        contentId: contentId || undefined,
+        isInline: disposition.includes('inline') || Boolean(contentId),
+      });
+    } else if (part.body?.data) {
+      const decoded = decodeBase64Url(part.body.data).toString('utf8');
+      if (mime === 'text/html' && !htmlBody) {
+        htmlBody = decoded;
+      } else if (mime === 'text/plain' && !textBody) {
+        textBody = decoded;
+      }
+    }
+
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) walk(child);
+    }
+  };
+
+  walk(root);
+  return { htmlBody, textBody, attachments };
+}
+
+function isGoogleScopeError(status: number, message?: string): boolean {
+  if (status !== 403) return false;
+  const m = (message || '').toLowerCase();
+  return (
+    m.includes('insufficient') ||
+    m.includes('scope') ||
+    m.includes('permission') ||
+    m.includes('metadata scope')
+  );
+}
+
 async function refreshGoogleAccessToken(input: {
   connectionId: string;
   refreshToken: string;
@@ -48,6 +148,7 @@ async function refreshGoogleAccessToken(input: {
       },
     }
   );
+  input.tokenBundle.accessToken = json.access_token;
   return json.access_token;
 }
 
@@ -127,15 +228,24 @@ export async function GET(
         family,
         needsReconnect: true,
         notice:
-          'Tài sản này chưa có Page Access Token chính thức từ Meta. Bấm "Cấp quyền lại (Reconnect)" để đồng bộ hộp thư và bài viết trực tiếp.',
+          'Tài sản này chưa có Page Access Token chính thức từ Meta. Bấm "Cấp quyền lại" để đồng bộ hộp thư và bài viết trực tiếp.',
         conversations: [],
         posts: [],
       });
     }
 
     if (view === 'posts') {
+      const fields = [
+        'id',
+        'message',
+        'created_time',
+        'permalink_url',
+        'full_picture',
+        'attachments{media_type,type,media{image,source},url,title,subattachments{media_type,media{image,source},url,title}}',
+        'comments.limit(20){id,from,message,created_time,attachment{media{image},type,url}}',
+      ].join(',');
       const fbRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,created_time,permalink_url,full_picture,comments.limit(12){id,from,message,created_time}&limit=15&access_token=${encodeURIComponent(pageAccessToken)}`
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=${encodeURIComponent(fields)}&limit=20&access_token=${encodeURIComponent(pageAccessToken)}`
       );
       const fbJson = await fbRes.json().catch(() => ({}));
       if (!fbRes.ok) {
@@ -146,6 +256,7 @@ export async function GET(
           posts: [],
         });
       }
+
       const posts = Array.isArray(fbJson.data)
         ? fbJson.data.map(
             (p: {
@@ -154,36 +265,109 @@ export async function GET(
               created_time?: string;
               permalink_url?: string;
               full_picture?: string;
+              attachments?: {
+                data?: Array<{
+                  media_type?: string;
+                  type?: string;
+                  url?: string;
+                  title?: string;
+                  media?: { image?: { src?: string }; source?: string };
+                  subattachments?: {
+                    data?: Array<{
+                      media_type?: string;
+                      url?: string;
+                      title?: string;
+                      media?: { image?: { src?: string }; source?: string };
+                    }>;
+                  };
+                }>;
+              };
               comments?: {
                 data?: Array<{
                   id: string;
                   message?: string;
                   created_time?: string;
                   from?: { id?: string; name?: string };
+                  attachment?: {
+                    type?: string;
+                    url?: string;
+                    media?: { image?: { src?: string } };
+                  };
                 }>;
               };
-            }) => ({
-              id: p.id,
-              message: p.message || '(Bài viết hình ảnh / không có nội dung chữ)',
-              createdAt: p.created_time || '',
-              permalink: p.permalink_url || '',
-              picture: p.full_picture || '',
-              comments: (p.comments?.data || []).map((c) => ({
-                id: c.id,
-                message: c.message || '',
-                fromName: c.from?.name || 'Khách hàng',
-                fromId: c.from?.id || '',
-                createdAt: c.created_time || '',
-              })),
-            })
+            }) => {
+              const media: MediaAttachment[] = [];
+              const attList = p.attachments?.data || [];
+              attList.forEach((att, idx) => {
+                const subs = att.subattachments?.data || [];
+                if (subs.length > 0) {
+                  subs.forEach((sub, sIdx) => {
+                    if (sub.media?.source) {
+                      media.push({
+                        id: `${p.id}-sub-${idx}-${sIdx}`,
+                        kind: 'video',
+                        url: sub.media.source,
+                        thumbnailUrl: sub.media.image?.src,
+                        name: sub.title,
+                      });
+                    } else if (sub.media?.image?.src) {
+                      media.push({
+                        id: `${p.id}-sub-${idx}-${sIdx}`,
+                        kind: 'image',
+                        url: sub.media.image.src,
+                        name: sub.title,
+                      });
+                    }
+                  });
+                } else if (att.media?.source) {
+                  media.push({
+                    id: `${p.id}-att-${idx}`,
+                    kind: 'video',
+                    url: att.media.source,
+                    thumbnailUrl: att.media.image?.src || p.full_picture,
+                    name: att.title,
+                  });
+                } else if (att.media?.image?.src) {
+                  media.push({
+                    id: `${p.id}-att-${idx}`,
+                    kind: 'image',
+                    url: att.media.image.src,
+                    name: att.title,
+                  });
+                }
+              });
+
+              if (media.length === 0 && p.full_picture) {
+                media.push({ id: `${p.id}-pic`, kind: 'image', url: p.full_picture });
+              }
+
+              return {
+                id: p.id,
+                message: p.message || '(Bài viết hình ảnh / video)',
+                createdAt: p.created_time || '',
+                permalink: p.permalink_url || '',
+                picture: p.full_picture || media[0]?.thumbnailUrl || media[0]?.url || '',
+                media,
+                comments: (p.comments?.data || []).map((c) => ({
+                  id: c.id,
+                  message: c.message || '',
+                  fromName: c.from?.name || 'Khách hàng',
+                  fromId: c.from?.id || '',
+                  createdAt: c.created_time || '',
+                  imageUrl: c.attachment?.media?.image?.src || '',
+                })),
+              };
+            }
           )
         : [];
       return NextResponse.json({ ok: true, family, pageId, posts });
     }
 
-    // Default: Messenger Inbox
+    // Default: Messenger Inbox with full media attachments (image, video, audio, PDF/file, sticker)
+    const msgFields =
+      'id,updated_time,snippet,participants,messages.limit(25){id,from,message,created_time,sticker,attachments{id,mime_type,name,size,image_data,video_data,file_url}}';
     const fbRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/conversations?fields=id,updated_time,snippet,participants,messages.limit(15){id,from,message,created_time}&limit=20&access_token=${encodeURIComponent(pageAccessToken)}`
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/conversations?fields=${encodeURIComponent(msgFields)}&limit=25&access_token=${encodeURIComponent(pageAccessToken)}`
     );
     const fbJson = await fbRes.json().catch(() => ({}));
     if (!fbRes.ok) {
@@ -207,26 +391,85 @@ export async function GET(
                 id: string;
                 message?: string;
                 created_time?: string;
+                sticker?: string;
                 from?: { id?: string; name?: string };
+                attachments?: {
+                  data?: Array<{
+                    id?: string;
+                    mime_type?: string;
+                    name?: string;
+                    size?: number;
+                    image_data?: { url?: string; preview_url?: string };
+                    video_data?: { url?: string; preview_url?: string };
+                    file_url?: string;
+                  }>;
+                };
               }>;
             };
           }) => {
             const customer = (conv.participants?.data || []).find((p) => String(p.id) !== pageId);
             const msgs = (conv.messages?.data || [])
-              .map((m) => ({
-                id: m.id,
-                text: m.message || '(Đính kèm / nhãn dán)',
-                fromName: m.from?.name || 'Người dùng',
-                fromId: m.from?.id || '',
-                isPage: String(m.from?.id || '') === pageId,
-                createdAt: m.created_time || '',
-              }))
+              .map((m) => {
+                const attachments: MediaAttachment[] = [];
+                if (m.sticker) {
+                  attachments.push({
+                    id: `${m.id}-sticker`,
+                    kind: 'image',
+                    url: m.sticker,
+                    name: 'Sticker',
+                  });
+                }
+                for (const att of m.attachments?.data || []) {
+                  if (att.image_data?.url) {
+                    attachments.push({
+                      id: att.id || `${m.id}-img`,
+                      kind: 'image',
+                      url: att.image_data.url,
+                      thumbnailUrl: att.image_data.preview_url || att.image_data.url,
+                      name: att.name || 'Hình ảnh',
+                      mimeType: att.mime_type,
+                      size: att.size,
+                    });
+                  } else if (att.video_data?.url) {
+                    attachments.push({
+                      id: att.id || `${m.id}-vid`,
+                      kind: 'video',
+                      url: att.video_data.url,
+                      thumbnailUrl: att.video_data.preview_url,
+                      name: att.name || 'Video',
+                      mimeType: att.mime_type,
+                      size: att.size,
+                    });
+                  } else if (att.file_url) {
+                    attachments.push({
+                      id: att.id || `${m.id}-file`,
+                      kind: classifyMimeKind(att.mime_type, att.name),
+                      url: att.file_url,
+                      name: att.name || 'Tệp đính kèm',
+                      mimeType: att.mime_type,
+                      size: att.size,
+                    });
+                  }
+                }
+                return {
+                  id: m.id,
+                  text: m.message || '',
+                  attachments,
+                  fromName: m.from?.name || 'Người dùng',
+                  fromId: m.from?.id || '',
+                  isPage: String(m.from?.id || '') === pageId,
+                  createdAt: m.created_time || '',
+                };
+              })
               .reverse();
             return {
               id: conv.id,
               customerId: customer?.id || '',
               customerName: customer?.name || 'Khách hàng Messenger',
-              snippet: conv.snippet || msgs[msgs.length - 1]?.text || '',
+              snippet:
+                conv.snippet ||
+                msgs[msgs.length - 1]?.text ||
+                (msgs[msgs.length - 1]?.attachments?.length ? '[Đính kèm ảnh/video/tệp]' : ''),
               updatedAt: conv.updated_time || '',
               messages: msgs,
             };
@@ -257,8 +500,10 @@ export async function GET(
     }
 
     if (view === 'inbox') {
+      const dmFields =
+        'id,updated_time,participants,messages.limit(25){id,from,message,created_time,attachments{image_data,video_data,file_url,mime_type,name}}';
       const igRes = await fetch(
-        `https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/conversations?fields=id,updated_time,participants,messages.limit(15){id,from,message,created_time}&limit=20&access_token=${encodeURIComponent(igToken)}`
+        `https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/conversations?fields=${encodeURIComponent(dmFields)}&limit=25&access_token=${encodeURIComponent(igToken)}`
       );
       const igJson = await igRes.json().catch(() => ({}));
       if (!igRes.ok) {
@@ -281,6 +526,15 @@ export async function GET(
                   message?: string;
                   created_time?: string;
                   from?: { id?: string; username?: string; name?: string };
+                  attachments?: {
+                    data?: Array<{
+                      mime_type?: string;
+                      name?: string;
+                      image_data?: { url?: string; preview_url?: string };
+                      video_data?: { url?: string; preview_url?: string };
+                      file_url?: string;
+                    }>;
+                  };
                 }>;
               };
             }) => {
@@ -288,14 +542,44 @@ export async function GET(
                 (p) => String(p.id) !== igUserId
               );
               const msgs = (conv.messages?.data || [])
-                .map((m) => ({
-                  id: m.id,
-                  text: m.message || '(Đính kèm)',
-                  fromName: m.from?.username || m.from?.name || 'Khách hàng',
-                  fromId: m.from?.id || '',
-                  isPage: String(m.from?.id || '') === igUserId,
-                  createdAt: m.created_time || '',
-                }))
+                .map((m) => {
+                  const attachments: MediaAttachment[] = [];
+                  for (const [idx, att] of (m.attachments?.data || []).entries()) {
+                    if (att.image_data?.url) {
+                      attachments.push({
+                        id: `${m.id}-img-${idx}`,
+                        kind: 'image',
+                        url: att.image_data.url,
+                        thumbnailUrl: att.image_data.preview_url || att.image_data.url,
+                        name: att.name || 'Hình ảnh',
+                      });
+                    } else if (att.video_data?.url) {
+                      attachments.push({
+                        id: `${m.id}-vid-${idx}`,
+                        kind: 'video',
+                        url: att.video_data.url,
+                        thumbnailUrl: att.video_data.preview_url,
+                        name: att.name || 'Video',
+                      });
+                    } else if (att.file_url) {
+                      attachments.push({
+                        id: `${m.id}-file-${idx}`,
+                        kind: classifyMimeKind(att.mime_type, att.name),
+                        url: att.file_url,
+                        name: att.name || 'Tệp đính kèm',
+                      });
+                    }
+                  }
+                  return {
+                    id: m.id,
+                    text: m.message || '',
+                    attachments,
+                    fromName: m.from?.username || m.from?.name || 'Khách hàng',
+                    fromId: m.from?.id || '',
+                    isPage: String(m.from?.id || '') === igUserId,
+                    createdAt: m.created_time || '',
+                  };
+                })
                 .reverse();
               return {
                 id: conv.id,
@@ -303,7 +587,9 @@ export async function GET(
                 customerName: customer?.username
                   ? `@${customer.username}`
                   : customer?.name || 'Khách Instagram',
-                snippet: msgs[msgs.length - 1]?.text || '',
+                snippet:
+                  msgs[msgs.length - 1]?.text ||
+                  (msgs[msgs.length - 1]?.attachments?.length ? '[Đính kèm ảnh/video]' : ''),
                 updatedAt: conv.updated_time || '',
                 messages: msgs,
               };
@@ -313,9 +599,11 @@ export async function GET(
       return NextResponse.json({ ok: true, family, conversations });
     }
 
-    // Default: Instagram Media & Comments
+    // Default: Instagram Media (Photos, Videos/Reels, Carousel Albums) & Comments
+    const mediaFields =
+      'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count,children{id,media_type,media_url,thumbnail_url},comments.limit(20){id,text,username,timestamp}';
     const mediaRes = await fetch(
-      `https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count,comments.limit(10){id,text,username,timestamp}&limit=15&access_token=${encodeURIComponent(igToken)}`
+      `https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/media?fields=${encodeURIComponent(mediaFields)}&limit=20&access_token=${encodeURIComponent(igToken)}`
     );
     const mediaJson = await mediaRes.json().catch(() => ({}));
     if (!mediaRes.ok) {
@@ -331,172 +619,476 @@ export async function GET(
           (m: {
             id: string;
             caption?: string;
+            media_type?: string;
             media_url?: string;
             thumbnail_url?: string;
             permalink?: string;
             timestamp?: string;
+            like_count?: number;
+            comments_count?: number;
+            children?: {
+              data?: Array<{
+                id: string;
+                media_type?: string;
+                media_url?: string;
+                thumbnail_url?: string;
+              }>;
+            };
             comments?: {
               data?: Array<{ id: string; text?: string; username?: string; timestamp?: string }>;
             };
-          }) => ({
-            id: m.id,
-            message: m.caption || '(Bài đăng không có caption)',
-            picture: m.thumbnail_url || m.media_url || '',
-            permalink: m.permalink || '',
-            createdAt: m.timestamp || '',
-            comments: (m.comments?.data || []).map((c) => ({
-              id: c.id,
-              message: c.text || '',
-              fromName: c.username ? `@${c.username}` : 'Khách hàng',
-              fromId: '',
-              createdAt: c.timestamp || '',
-            })),
-          })
+          }) => {
+            const media: MediaAttachment[] = [];
+            if (m.media_type === 'CAROUSEL_ALBUM' && m.children?.data?.length) {
+              for (const child of m.children.data) {
+                if (child.media_url) {
+                  media.push({
+                    id: child.id,
+                    kind: child.media_type === 'VIDEO' ? 'video' : 'image',
+                    url: child.media_url,
+                    thumbnailUrl: child.thumbnail_url || child.media_url,
+                  });
+                }
+              }
+            } else if (m.media_url) {
+              media.push({
+                id: m.id,
+                kind: m.media_type === 'VIDEO' ? 'video' : 'image',
+                url: m.media_url,
+                thumbnailUrl: m.thumbnail_url || m.media_url,
+              });
+            }
+
+            return {
+              id: m.id,
+              message: m.caption || '(Bài đăng hình ảnh / Reels)',
+              picture: m.thumbnail_url || m.media_url || media[0]?.thumbnailUrl || '',
+              media,
+              likeCount: m.like_count ?? 0,
+              permalink: m.permalink || '',
+              createdAt: m.timestamp || '',
+              comments: (m.comments?.data || []).map((c) => ({
+                id: c.id,
+                message: c.text || '',
+                fromName: c.username ? `@${c.username}` : 'Khách hàng',
+                fromId: '',
+                createdAt: c.timestamp || '',
+              })),
+            };
+          }
         )
       : [];
     return NextResponse.json({ ok: true, family, posts });
   }
 
-  // ==================== 3. GMAIL / EMAIL CÔNG TY ====================
-  if (family === 'google-mail') {
+  // ==================== 3. GOOGLE WORKSPACE (GMAIL + SHEETS + DRIVE) ====================
+  if (family === 'google-mail' || family === 'google-sheets') {
     if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) {
       return NextResponse.json({
         ok: true,
         family,
         needsReconnect: true,
-        notice: 'Tài khoản Gmail này chưa có OAuth Token. Bấm "Cấp quyền lại" để đọc và gửi email.',
+        notice:
+          'Tài khoản Google này chưa có OAuth Token. Bấm "Cấp quyền lại" để đồng bộ Gmail, Google Sheets & Google Drive.',
         emails: [],
+        spreadsheets: [],
+        driveFiles: [],
       });
     }
 
-    const listRes = await fetchWithGoogleAutoRefresh(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=12',
-      { method: 'GET' },
-      conn.id,
-      tokens
-    );
-    const listJson = await listRes.json().catch(() => ({}));
-    if (!listRes.ok) {
+    const effectiveView =
+      view === 'default' ? (family === 'google-sheets' ? 'sheets' : 'emails') : view;
+
+    // 3A. Stream Gmail Attachment binary (PDF, Image, Video, File)
+    if (effectiveView === 'gmail_attachment') {
+      const messageId = sp.get('messageId') || '';
+      const attachmentId = sp.get('attachmentId') || '';
+      const mimeType = sp.get('mimeType') || 'application/octet-stream';
+      const filename = (sp.get('filename') || 'attachment').replace(/["\r\n]/g, '');
+      const download = sp.get('download') === '1';
+
+      if (!messageId || !attachmentId) {
+        return NextResponse.json({ error: 'Thiếu mã tệp đính kèm.' }, { status: 400 });
+      }
+      const attRes = await fetchWithGoogleAutoRefresh(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      const attJson = await attRes.json().catch(() => ({}));
+      if (!attRes.ok || typeof attJson.data !== 'string') {
+        return NextResponse.json({ error: 'Không thể tải tệp đính kèm từ Gmail.' }, { status: 400 });
+      }
+      const buf = decodeBase64Url(attJson.data);
+      return new Response(new Uint8Array(buf), {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+
+    // 3B. Stream Google Drive File binary (PDF, Image, Video)
+    if (effectiveView === 'drive_file') {
+      const fileId = sp.get('fileId') || '';
+      const mimeType = sp.get('mimeType') || 'application/octet-stream';
+      const filename = (sp.get('filename') || 'drive-file').replace(/["\r\n]/g, '');
+      const download = sp.get('download') === '1';
+      if (!fileId) {
+        return NextResponse.json({ error: 'Thiếu fileId.' }, { status: 400 });
+      }
+      const dRes = await fetchWithGoogleAutoRefresh(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      if (!dRes.ok) {
+        return NextResponse.json({ error: 'Không thể tải tệp từ Google Drive.' }, { status: 400 });
+      }
+      const arrBuf = await dRes.arrayBuffer();
+      return new Response(arrBuf, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+
+    // 3C. Full Single Email Detail (HTML, plain text, inline CID images, PDF/Media attachments)
+    if (effectiveView === 'email_detail') {
+      const messageId = sp.get('messageId') || '';
+      if (!messageId) {
+        return NextResponse.json({ error: 'Thiếu messageId.' }, { status: 400 });
+      }
+      const dRes = await fetchWithGoogleAutoRefresh(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=full`,
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      const dJson = await dRes.json().catch(() => ({}));
+      if (!dRes.ok) {
+        const msg = dJson?.error?.message || 'Không thể đọc chi tiết email.';
+        return NextResponse.json({
+          ok: true,
+          family,
+          needsReconnect: isGoogleScopeError(dRes.status, msg),
+          apiError: msg,
+        });
+      }
+
+      const headers: Array<{ name: string; value: string }> = dJson.payload?.headers || [];
+      const getH = (n: string) =>
+        headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+      const parsed = parseGmailPayload(dJson.payload as GmailPart);
+
+      let htmlBody = parsed.htmlBody;
+      const baseProxy = `/api/workspace/platforms/${encodeURIComponent(conn.id)}/live?view=gmail_attachment&messageId=${encodeURIComponent(dJson.id)}`;
+
+      const attachments = parsed.attachments.map((att) => {
+        const url = `${baseProxy}&attachmentId=${encodeURIComponent(att.attachmentId)}&mimeType=${encodeURIComponent(att.mimeType)}&filename=${encodeURIComponent(att.filename)}`;
+        if (att.contentId && htmlBody) {
+          htmlBody = htmlBody.replace(
+            new RegExp(`cid:${att.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'),
+            url
+          );
+        }
+        return {
+          id: att.attachmentId,
+          kind: classifyMimeKind(att.mimeType, att.filename),
+          url,
+          downloadUrl: `${url}&download=1`,
+          name: att.filename,
+          mimeType: att.mimeType,
+          size: att.size,
+          isInline: att.isInline,
+        };
+      });
+
       return NextResponse.json({
         ok: true,
         family,
-        apiError: listJson?.error?.message || 'Google từ chối đọc hộp thư Gmail.',
-        emails: [],
+        emailDetail: {
+          id: dJson.id,
+          threadId: dJson.threadId,
+          labelIds: Array.isArray(dJson.labelIds) ? dJson.labelIds : [],
+          from: getH('From'),
+          to: getH('To'),
+          cc: getH('Cc'),
+          subject: getH('Subject') || '(Không có tiêu đề)',
+          date: getH('Date'),
+          snippet: dJson.snippet || '',
+          htmlBody,
+          textBody: parsed.textBody,
+          attachments,
+        },
       });
     }
 
-    const ids: Array<{ id: string }> = Array.isArray(listJson.messages) ? listJson.messages : [];
-    const details = await Promise.all(
-      ids.slice(0, 12).map(async (item) => {
-        const dRes = await fetchWithGoogleAutoRefresh(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
+    // 3D. Gmail Folder List + Search + Pagination (INBOX, ALL, SENT, DRAFT, STARRED, SPAM, TRASH)
+    if (effectiveView === 'emails') {
+      const folder = (sp.get('folder') || 'INBOX').toUpperCase();
+      const q = (sp.get('q') || '').trim();
+      const pageToken = (sp.get('pageToken') || '').trim();
+      const maxResults = Math.min(50, Math.max(10, Number(sp.get('maxResults')) || 25));
+
+      const params = new URLSearchParams({ maxResults: String(maxResults) });
+      if (pageToken) params.set('pageToken', pageToken);
+      if (q) params.set('q', q);
+
+      if (folder === 'ALL') {
+        params.set('includeSpamTrash', 'true');
+      } else if (folder === 'SPAM' || folder === 'TRASH') {
+        params.set('includeSpamTrash', 'true');
+        params.set('labelIds', folder);
+      } else if (['INBOX', 'SENT', 'DRAFT', 'STARRED'].includes(folder)) {
+        params.set('labelIds', folder);
+      }
+
+      const listRes = await fetchWithGoogleAutoRefresh(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages?${params.toString()}`,
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      const listJson = await listRes.json().catch(() => ({}));
+      if (!listRes.ok) {
+        const msg = listJson?.error?.message || 'Google từ chối đọc hộp thư Gmail.';
+        return NextResponse.json({
+          ok: true,
+          family,
+          needsReconnect: isGoogleScopeError(listRes.status, msg),
+          apiError: isGoogleScopeError(listRes.status, msg)
+            ? 'Token hiện tại chưa đủ quyền Gmail mới. Bấm "Cấp quyền lại" để bật đầy đủ Gmail + Sheets + Drive.'
+            : msg,
+          emails: [],
+        });
+      }
+
+      const ids: Array<{ id: string }> = Array.isArray(listJson.messages) ? listJson.messages : [];
+      const details = await Promise.all(
+        ids.map(async (item) => {
+          const dRes = await fetchWithGoogleAutoRefresh(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`,
+            { method: 'GET' },
+            conn.id,
+            tokens
+          );
+          if (!dRes.ok) return null;
+          const dJson = await dRes.json().catch(() => null);
+          if (!dJson) return null;
+          const headers: Array<{ name: string; value: string }> = dJson.payload?.headers || [];
+          const getH = (n: string) =>
+            headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+          const labelIds: string[] = Array.isArray(dJson.labelIds) ? dJson.labelIds : [];
+          return {
+            id: dJson.id,
+            threadId: dJson.threadId,
+            labelIds,
+            isUnread: labelIds.includes('UNREAD'),
+            isStarred: labelIds.includes('STARRED'),
+            from: getH('From'),
+            to: getH('To'),
+            subject: getH('Subject') || '(Không có tiêu đề)',
+            date: getH('Date'),
+            snippet: dJson.snippet || '',
+          };
+        })
+      );
+
+      return NextResponse.json({
+        ok: true,
+        family,
+        folder,
+        resultSizeEstimate: listJson.resultSizeEstimate || 0,
+        nextPageToken: listJson.nextPageToken || '',
+        emails: details.filter(Boolean),
+      });
+    }
+
+    // 3E. Google Drive Full File Explorer (PDF, Images, Videos, Docs, Sheets, Folders)
+    if (effectiveView === 'drive') {
+      const fileType = (sp.get('fileType') || 'all').toLowerCase();
+      const qSearch = (sp.get('q') || '').trim().replace(/'/g, "\\'");
+      const pageToken = (sp.get('pageToken') || '').trim();
+
+      const conditions = ['trashed = false'];
+      if (fileType === 'pdf') conditions.push("mimeType = 'application/pdf'");
+      else if (fileType === 'image') conditions.push("mimeType contains 'image/'");
+      else if (fileType === 'video') conditions.push("mimeType contains 'video/'");
+      else if (fileType === 'sheet')
+        conditions.push("mimeType = 'application/vnd.google-apps.spreadsheet'");
+      else if (fileType === 'doc')
+        conditions.push("mimeType = 'application/vnd.google-apps.document'");
+      else if (fileType === 'folder')
+        conditions.push("mimeType = 'application/vnd.google-apps.folder'");
+      if (qSearch) conditions.push(`name contains '${qSearch}'`);
+
+      const params = new URLSearchParams({
+        q: conditions.join(' and '),
+        fields:
+          'nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,iconLink)',
+        orderBy: 'modifiedTime desc',
+        pageSize: '30',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const filesRes = await fetchWithGoogleAutoRefresh(
+        `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      const filesJson = await filesRes.json().catch(() => ({}));
+      if (!filesRes.ok) {
+        const msg = filesJson?.error?.message || 'Google Drive từ chối đọc danh sách tệp.';
+        const scopeMissing = isGoogleScopeError(filesRes.status, msg);
+        return NextResponse.json({
+          ok: true,
+          family,
+          needsReconnect: scopeMissing,
+          apiError: scopeMissing
+            ? 'Token Google cũ chưa có quyền đọc Google Drive (drive.readonly). Bấm nút "Cấp quyền lại" bên phải để mở toàn bộ Gmail + Sheets + Drive.'
+            : msg,
+          driveFiles: [],
+        });
+      }
+
+      const baseDriveProxy = `/api/workspace/platforms/${encodeURIComponent(conn.id)}/live?view=drive_file`;
+      const driveFiles = Array.isArray(filesJson.files)
+        ? filesJson.files.map(
+            (f: {
+              id: string;
+              name: string;
+              mimeType: string;
+              size?: string;
+              modifiedTime?: string;
+              webViewLink?: string;
+              thumbnailLink?: string;
+              iconLink?: string;
+            }) => ({
+              id: f.id,
+              name: f.name,
+              mimeType: f.mimeType,
+              kind: classifyMimeKind(f.mimeType, f.name),
+              size: f.size ? Number(f.size) : 0,
+              modifiedTime: f.modifiedTime || '',
+              webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+              previewUrl: `https://drive.google.com/file/d/${f.id}/preview`,
+              proxyUrl: `${baseDriveProxy}&fileId=${encodeURIComponent(f.id)}&mimeType=${encodeURIComponent(f.mimeType)}&filename=${encodeURIComponent(f.name)}`,
+              thumbnailLink: f.thumbnailLink || '',
+              iconLink: f.iconLink || '',
+            })
+          )
+        : [];
+
+      return NextResponse.json({
+        ok: true,
+        family,
+        nextPageToken: filesJson.nextPageToken || '',
+        driveFiles,
+      });
+    }
+
+    // 3F. Google Sheets Live Viewer (with sheet tab switcher + all spreadsheets via drive.readonly)
+    if (effectiveView === 'sheets') {
+      const filesRes = await fetchWithGoogleAutoRefresh(
+        "https://www.googleapis.com/drive/v3/files?q=mimeType='application/vnd.google-apps.spreadsheet'+and+trashed=false&orderBy=modifiedTime+desc&fields=files(id,name,modifiedTime,webViewLink)&pageSize=30",
+        { method: 'GET' },
+        conn.id,
+        tokens
+      );
+      const filesJson = await filesRes.json().catch(() => ({}));
+      if (!filesRes.ok) {
+        const msg = filesJson?.error?.message || 'Google Drive từ chối liệt kê Google Sheets.';
+        const scopeMissing = isGoogleScopeError(filesRes.status, msg);
+        return NextResponse.json({
+          ok: true,
+          family,
+          needsReconnect: scopeMissing,
+          apiError: scopeMissing
+            ? 'Token Google cũ chưa có quyền đọc danh sách Google Sheets & Drive. Bấm nút "Cấp quyền lại" bên phải để mở đầy đủ quyền.'
+            : msg,
+          spreadsheets: [],
+          rows: [],
+        });
+      }
+
+      const spreadsheets: Array<{
+        id: string;
+        name: string;
+        modifiedTime?: string;
+        webViewLink?: string;
+      }> = Array.isArray(filesJson.files) ? filesJson.files : [];
+
+      const activeSpreadsheetId = sp.get('spreadsheetId')?.trim() || spreadsheets[0]?.id || '';
+      const requestedTab = sp.get('sheetTitle')?.trim() || '';
+      let sheetTitle = requestedTab || 'Sheet1';
+      let sheetTabs: string[] = [];
+      let rows: string[][] = [];
+
+      if (activeSpreadsheetId) {
+        const metaRes = await fetchWithGoogleAutoRefresh(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(activeSpreadsheetId)}?fields=properties.title,sheets.properties.title`,
           { method: 'GET' },
           conn.id,
           tokens
         );
-        if (!dRes.ok) return null;
-        const dJson = await dRes.json().catch(() => null);
-        if (!dJson) return null;
-        const headers: Array<{ name: string; value: string }> = dJson.payload?.headers || [];
-        const getH = (n: string) =>
-          headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
-        return {
-          id: dJson.id,
-          threadId: dJson.threadId,
-          from: getH('From'),
-          subject: getH('Subject') || '(Không có tiêu đề)',
-          date: getH('Date'),
-          snippet: dJson.snippet || '',
-        };
-      })
-    );
+        if (metaRes.ok) {
+          const metaJson = await metaRes.json().catch(() => ({}));
+          sheetTabs = Array.isArray(metaJson?.sheets)
+            ? metaJson.sheets
+                .map((s: { properties?: { title?: string } }) => s?.properties?.title)
+                .filter((t: unknown): t is string => typeof t === 'string' && t.length > 0)
+            : [];
+          if (!requestedTab && sheetTabs[0]) sheetTitle = sheetTabs[0];
+        } else {
+          const metaErr = await metaRes.json().catch(() => ({}));
+          const msg = metaErr?.error?.message || '';
+          if (isGoogleScopeError(metaRes.status, msg)) {
+            return NextResponse.json({
+              ok: true,
+              family,
+              needsReconnect: true,
+              apiError:
+                'Token Google hiện tại chưa có quyền Google Sheets. Bấm "Cấp quyền lại" để đồng bộ bảng tính.',
+              spreadsheets,
+              rows: [],
+            });
+          }
+        }
 
-    return NextResponse.json({
-      ok: true,
-      family,
-      emails: details.filter(Boolean),
-    });
-  }
+        const valRes = await fetchWithGoogleAutoRefresh(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(activeSpreadsheetId)}/values/${encodeURIComponent(`${sheetTitle}!A1:Z80`)}`,
+          { method: 'GET' },
+          conn.id,
+          tokens
+        );
+        if (valRes.ok) {
+          const valJson = await valRes.json().catch(() => ({}));
+          rows = Array.isArray(valJson.values) ? valJson.values : [];
+        }
+      }
 
-  // ==================== 4. GOOGLE SHEETS & CRM ====================
-  if (family === 'google-sheets') {
-    if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) {
       return NextResponse.json({
         ok: true,
         family,
-        needsReconnect: true,
-        notice: 'Tài khoản Google Sheets chưa có OAuth Token. Bấm "Cấp quyền lại" để xem & ghi bảng.',
-        spreadsheets: [],
-        rows: [],
+        spreadsheets,
+        activeSpreadsheetId,
+        sheetTitle,
+        sheetTabs,
+        rows,
       });
     }
-
-    const filesRes = await fetchWithGoogleAutoRefresh(
-      "https://www.googleapis.com/drive/v3/files?q=mimeType='application/vnd.google-apps.spreadsheet'+and+trashed=false&fields=files(id,name,modifiedTime,webViewLink)&pageSize=15",
-      { method: 'GET' },
-      conn.id,
-      tokens
-    );
-    const filesJson = await filesRes.json().catch(() => ({}));
-    if (!filesRes.ok) {
-      return NextResponse.json({
-        ok: true,
-        family,
-        apiError:
-          filesJson?.error?.message ||
-          'Google Drive chỉ hiển thị các bảng tính được cấp quyền cho ứng dụng (drive.file). Bạn có thể dán trực tiếp Spreadsheet ID bên dưới.',
-        spreadsheets: [],
-        rows: [],
-      });
-    }
-
-    const spreadsheets: Array<{
-      id: string;
-      name: string;
-      modifiedTime?: string;
-      webViewLink?: string;
-    }> = Array.isArray(filesJson.files) ? filesJson.files : [];
-
-    const activeSpreadsheetId = sp.get('spreadsheetId')?.trim() || spreadsheets[0]?.id || '';
-    let sheetTitle = 'Sheet1';
-    let rows: string[][] = [];
-
-    if (activeSpreadsheetId) {
-      const metaRes = await fetchWithGoogleAutoRefresh(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(activeSpreadsheetId)}?fields=properties.title,sheets.properties.title`,
-        { method: 'GET' },
-        conn.id,
-        tokens
-      );
-      if (metaRes.ok) {
-        const metaJson = await metaRes.json().catch(() => ({}));
-        const firstSheet = metaJson?.sheets?.[0]?.properties?.title;
-        if (typeof firstSheet === 'string' && firstSheet) sheetTitle = firstSheet;
-      }
-
-      const valRes = await fetchWithGoogleAutoRefresh(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(activeSpreadsheetId)}/values/${encodeURIComponent(`${sheetTitle}!A1:H30`)}`,
-        { method: 'GET' },
-        conn.id,
-        tokens
-      );
-      if (valRes.ok) {
-        const valJson = await valRes.json().catch(() => ({}));
-        rows = Array.isArray(valJson.values) ? valJson.values : [];
-      }
-    }
-
-    return NextResponse.json({
-      ok: true,
-      family,
-      spreadsheets,
-      activeSpreadsheetId,
-      sheetTitle,
-      rows,
-    });
   }
 
-  // ==================== 5. TIKTOK SHOP / SHOPEE / ZALO / WEBSITE ====================
+  // ==================== 4. TIKTOK SHOP / SHOPEE / ZALO / WEBSITE ====================
   const events = await listUserSocialEvents(auth.user.id, { connectionId: conn.id, limit: 25 });
   return NextResponse.json({
     ok: true,
@@ -532,7 +1124,7 @@ export async function POST(
     const body = await request.json();
     const action = typeof body.action === 'string' ? body.action : '';
 
-    // 1. AI Suggested Reply (grounded in this channel's SOP docs — client edits & sends manually!)
+    // 1. AI Suggested Reply
     if (action === 'ai_suggest_reply') {
       const incomingText = typeof body.incomingText === 'string' ? body.incomingText.trim() : '';
       if (!incomingText) {
@@ -716,11 +1308,12 @@ export async function POST(
       return NextResponse.json({ ok: true, messageId: sendJson.message_id });
     }
 
-    // 6. Send Manual Email via Gmail API
-    if (action === 'send_email' && family === 'google-mail') {
+    // 6. Send Manual Email via Gmail API (works for both google-mail & google-sheets connections)
+    if (action === 'send_email' && (family === 'google-mail' || family === 'google-sheets')) {
       const to = typeof body.to === 'string' ? body.to.trim() : '';
       const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
       const message = typeof body.message === 'string' ? body.message.trim() : '';
+      const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
       if (!to || !subject || !message) {
         return NextResponse.json(
           { error: 'Vui lòng nhập đủ người nhận, tiêu đề và nội dung email.' },
@@ -733,7 +1326,7 @@ export async function POST(
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ raw }),
+          body: JSON.stringify(threadId ? { raw, threadId } : { raw }),
         },
         conn.id,
         tokens
@@ -748,10 +1341,68 @@ export async function POST(
       return NextResponse.json({ ok: true, messageId: sendJson.id });
     }
 
-    // 7. Append Row to Google Sheets
-    if (action === 'append_sheet_row' && family === 'google-sheets') {
+    // 7. Gmail Modify (Trash, Untrash, Spam, Star, Read/Unread)
+    if (action === 'gmail_modify' && (family === 'google-mail' || family === 'google-sheets')) {
+      const messageId = typeof body.messageId === 'string' ? body.messageId.trim() : '';
+      const op = typeof body.op === 'string' ? body.op : '';
+      if (!messageId || !op) {
+        return NextResponse.json({ error: 'Thiếu messageId hoặc thao tác.' }, { status: 400 });
+      }
+
+      let url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/modify`;
+      let payload: Record<string, unknown> | undefined;
+
+      if (op === 'trash') {
+        url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/trash`;
+      } else if (op === 'untrash') {
+        url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/untrash`;
+      } else if (op === 'spam') {
+        payload = { addLabelIds: ['SPAM'], removeLabelIds: ['INBOX'] };
+      } else if (op === 'unspam') {
+        payload = { addLabelIds: ['INBOX'], removeLabelIds: ['SPAM'] };
+      } else if (op === 'star') {
+        payload = { addLabelIds: ['STARRED'] };
+      } else if (op === 'unstar') {
+        payload = { removeLabelIds: ['STARRED'] };
+      } else if (op === 'mark_read') {
+        payload = { removeLabelIds: ['UNREAD'] };
+      } else if (op === 'mark_unread') {
+        payload = { addLabelIds: ['UNREAD'] };
+      } else {
+        return NextResponse.json({ error: 'Thao tác Gmail không hợp lệ.' }, { status: 400 });
+      }
+
+      const modRes = await fetchWithGoogleAutoRefresh(
+        url,
+        {
+          method: 'POST',
+          headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+          body: payload ? JSON.stringify(payload) : undefined,
+        },
+        conn.id,
+        tokens
+      );
+      const modJson = await modRes.json().catch(() => ({}));
+      if (!modRes.ok) {
+        return NextResponse.json(
+          {
+            error:
+              modJson?.error?.message ||
+              'Cần bấm "Cấp quyền lại" để bật quyền quản lý thư (Trash/Spam/Gắn sao).',
+          },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // 8. Append Row to Google Sheets (works for both google-mail & google-sheets connections)
+    if (action === 'append_sheet_row' && (family === 'google-mail' || family === 'google-sheets')) {
       const spreadsheetId = typeof body.spreadsheetId === 'string' ? body.spreadsheetId.trim() : '';
-      const sheetTitle = typeof body.sheetTitle === 'string' && body.sheetTitle.trim() ? body.sheetTitle.trim() : 'Sheet1';
+      const sheetTitle =
+        typeof body.sheetTitle === 'string' && body.sheetTitle.trim()
+          ? body.sheetTitle.trim()
+          : 'Sheet1';
       const values: string[] = Array.isArray(body.values)
         ? body.values.map((v: unknown) => String(v ?? ''))
         : [];
