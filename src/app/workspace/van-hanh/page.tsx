@@ -13,14 +13,14 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
-  Send,
-  Sparkles,
   RefreshCw,
   MessageSquare,
   FileText,
   AlertCircle,
   SlidersHorizontal,
   AlertTriangle,
+  ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
 import { PlatformLogo } from '@/components/shared/PlatformLogo';
@@ -36,15 +36,17 @@ import type {
   PlatformConnection,
   SocialAutomationEvent,
 } from '@/lib/cmsStore';
+import type { PendingApprovalDoc } from '@/lib/approvals';
 
 export default function WorkspaceRunTemplatesPage() {
   const { user } = useWorkspace();
-  const [activeTab, setActiveTab] = useState<'templates' | 'simulator' | 'social'>('templates');
+  const [activeTab, setActiveTab] = useState<'templates' | 'simulator' | 'approvals'>('templates');
   const [scopeEditingTpl, setScopeEditingTpl] = useState<AgentWorkflowTemplate | null>(null);
   const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
   const [agents, setAgents] = useState<DynamicAgentRole[]>([]);
   const [connections, setConnections] = useState<PlatformConnection[]>([]);
   const [socialEvents, setSocialEvents] = useState<SocialAutomationEvent[]>([]);
+  const [approvals, setApprovals] = useState<PendingApprovalDoc[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -52,18 +54,18 @@ export default function WorkspaceRunTemplatesPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(true);
 
-  // Facebook Auto-Post composer state
-  const [selectedPageConnId, setSelectedPageConnId] = useState('');
-  const [postTopic, setPostTopic] = useState('');
-  const [postTone, setPostTone] = useState('Tự nhiên, gần gũi và rõ quyền lợi khách hàng');
-  const [postMessage, setPostMessage] = useState('');
-  const [draftProvider, setDraftProvider] = useState('');
-
-  const loadSocialEvents = useCallback(async () => {
-    const res = await fetch('/api/workspace/social/publish');
-    if (res.ok) {
-      const data = await res.json();
+  const loadSocialAndApprovals = useCallback(async () => {
+    const [evRes, apRes] = await Promise.all([
+      fetch('/api/workspace/social/publish'),
+      fetch('/api/workspace/approvals'),
+    ]);
+    if (evRes.ok) {
+      const data = await evRes.json();
       setSocialEvents(data.events ?? []);
+    }
+    if (apRes.ok) {
+      const data = await apRes.json();
+      setApprovals(data.approvals ?? []);
     }
   }, []);
 
@@ -71,10 +73,11 @@ export default function WorkspaceRunTemplatesPage() {
     let active = true;
     (async () => {
       try {
-        const [wfRes, plRes, evRes] = await Promise.all([
+        const [wfRes, plRes, evRes, apRes] = await Promise.all([
           fetch('/api/workspace/workflows'),
           fetch('/api/workspace/platforms'),
           fetch('/api/workspace/social/publish'),
+          fetch('/api/workspace/approvals'),
         ]);
         if (!active) return;
         if (wfRes.ok) {
@@ -83,19 +86,16 @@ export default function WorkspaceRunTemplatesPage() {
         }
         if (plRes.ok) {
           const plData = await plRes.json();
-          const conns: PlatformConnection[] = plData.connections ?? [];
           setAgents(plData.agents ?? []);
-          setConnections(conns);
-          const firstFb = conns.find(
-            (c) =>
-              c.status === 'connected' &&
-              /facebook|fanpage|messenger/i.test(`${c.platformId} ${c.platformName}`)
-          );
-          if (firstFb) setSelectedPageConnId(firstFb.id);
+          setConnections(plData.connections ?? []);
         }
         if (evRes.ok) {
           const evData = await evRes.json();
           setSocialEvents(evData.events ?? []);
+        }
+        if (apRes.ok) {
+          const apData = await apRes.json();
+          setApprovals(apData.approvals ?? []);
         }
       } finally {
         if (active) setLoading(false);
@@ -106,79 +106,29 @@ export default function WorkspaceRunTemplatesPage() {
     };
   }, []);
 
-  const fbConnections = connections.filter(
-    (c) =>
-      c.status === 'connected' &&
-      /facebook|fanpage|messenger/i.test(`${c.platformId} ${c.platformName}`)
-  );
-
-  const handleDraftPost = async () => {
-    if (postTopic.trim().length < 4) {
-      setErrorMsg('Vui lòng nhập chủ đề bài viết (ít nhất 4 ký tự).');
-      return;
-    }
-    setBusyKey('draft-post');
+  const handleApprovalAction = async (id: string, action: 'approve' | 'reject') => {
+    setBusyKey(`apr-${action}-${id}`);
     setErrorMsg('');
     setNotice('');
     try {
-      const res = await fetch('/api/workspace/social/publish', {
+      const res = await fetch('/api/workspace/approvals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'draft',
-          topic: postTopic.trim(),
-          tone: postTone,
-        }),
+        body: JSON.stringify({ id, action }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg(data.error || 'Không thể soạn bài tự động lúc này.');
+        setErrorMsg(data.error || data.outcome || 'Không thể xử lý yêu cầu duyệt.');
       } else {
-        setPostMessage(data.draft || '');
-        setDraftProvider(data.provider || '');
-        setNotice('AI đã soạn xong bài đăng dựa trên tài liệu SOP đang kích hoạt của bạn.');
+        setNotice(data.outcome || (action === 'approve' ? 'Đã duyệt và thực thi thành công!' : 'Đã từ chối yêu cầu.'));
       }
+      await loadSocialAndApprovals();
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handlePublishPost = async () => {
-    if (!selectedPageConnId) {
-      setErrorMsg('Vui lòng chọn Fanpage Facebook đã kết nối.');
-      return;
-    }
-    if (postMessage.trim().length < 5) {
-      setErrorMsg('Vui lòng nhập hoặc soạn nội dung bài đăng.');
-      return;
-    }
-    setBusyKey('publish-post');
-    setErrorMsg('');
-    setNotice('');
-    try {
-      const res = await fetch('/api/workspace/social/publish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'publish',
-          connectionId: selectedPageConnId,
-          topic: postTopic.trim(),
-          message: postMessage.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Meta từ chối đăng bài lên Fanpage.');
-      } else {
-        setNotice(`Đã đăng bài thành công lên Fanpage! Mã bài viết: ${data.postId || 'OK'}`);
-        setPostTopic('');
-        setPostMessage('');
-      }
-      await loadSocialEvents();
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  const pendingApprovalsCount = approvals.filter((a) => a.status === 'pending').length;
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -336,14 +286,19 @@ export default function WorkspaceRunTemplatesPage() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('social')}
-          className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-            activeTab === 'social'
+          onClick={() => setActiveTab('approvals')}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'approvals'
               ? 'bg-[#0284C7] text-white'
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          Đăng bài Fanpage &amp; Nhật ký 24/7 ({socialEvents.length})
+          <span>Hàng đợi Duyệt &amp; Nhật ký 24/7</span>
+          {pendingApprovalsCount > 0 && (
+            <span className="rounded-full bg-[#DC2626] text-white px-1.5 py-0.5 text-[10px] font-bold leading-none">
+              {pendingApprovalsCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -363,151 +318,19 @@ export default function WorkspaceRunTemplatesPage() {
 
       {activeTab === 'simulator' ? (
         <AgenticWorkflowSimulator templates={templates} connections={connections} />
-      ) : activeTab === 'social' ? (
+      ) : activeTab === 'approvals' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Left: AI Auto-Post Composer */}
-          <div className="lg:col-span-6 rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#0F172A]">
-                  AI Soạn &amp; Đăng bài trực tiếp lên Fanpage Facebook
-                </h3>
-                <p className="text-xs text-[#475569] mt-0.5">
-                  AI đọc các tài liệu SOP đang kích hoạt trong Kho dữ liệu để viết bài đúng bảng giá
-                  &amp; giọng điệu cửa hàng, sau đó đăng thẳng qua Meta Graph API.
-                </p>
-              </div>
-              <PlatformLogo slugOrId="facebook-fanpage" size={28} />
-            </div>
-
-            {fbConnections.length === 0 ? (
-              <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-4 space-y-2.5">
-                <p className="text-xs font-semibold text-[#0369A1]">
-                  Bạn chưa kết nối Fanpage Facebook nào ở Bước 1.
-                </p>
-                <p className="text-xs text-[#475569]">
-                  Bấm 1-Click kết nối Fanpage Facebook để bật tự động đăng bài và tự động trả lời
-                  tin nhắn Messenger / bình luận 24/7.
-                </p>
-                <Link
-                  href="/workspace/kenh-ket-noi"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-3.5 py-2"
-                >
-                  Đi tới Bước 1 · Kết nối Fanpage
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            ) : (
-              <div className="space-y-3.5">
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-[#334155]">
-                    Chọn Fanpage đích
-                  </label>
-                  <select
-                    value={selectedPageConnId}
-                    onChange={(e) => setSelectedPageConnId(e.target.value)}
-                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                  >
-                    {fbConnections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.accountLabel} ({c.platformName})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-[#334155]">
-                      Chủ đề / chương trình muốn đăng
-                    </label>
-                    <input
-                      type="text"
-                      value={postTopic}
-                      onChange={(e) => setPostTopic(e.target.value)}
-                      placeholder="VD: Ra mắt combo giảm 20% cuối tuần..."
-                      className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-[#334155]">
-                      Giọng điệu bài viết
-                    </label>
-                    <select
-                      value={postTone}
-                      onChange={(e) => setPostTone(e.target.value)}
-                      className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                    >
-                      <option value="Tự nhiên, gần gũi và rõ quyền lợi khách hàng">
-                        Tự nhiên &amp; gần gũi
-                      </option>
-                      <option value="Bán hàng chốt đơn nhanh, nhấn mạnh ưu đãi và CTA inbox">
-                        Bán hàng chốt đơn
-                      </option>
-                      <option value="Chuyên gia chia sẻ kiến thức hữu ích, xây uy tín thương hiệu">
-                        Chia sẻ kiến thức chuyên gia
-                      </option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busyKey === 'draft-post'}
-                    onClick={handleDraftPost}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] disabled:opacity-50 text-[#0369A1] text-xs font-semibold px-3.5 py-2 cursor-pointer"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {busyKey === 'draft-post' ? 'AI đang soạn bài...' : 'AI soạn bài từ SOP'}
-                  </button>
-                  {draftProvider && (
-                    <span className="text-[11px] font-mono text-[#64748B]">
-                      Engine: {draftProvider}
-                    </span>
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-[#334155]">
-                    Nội dung bài viết (có thể sửa trước khi đăng)
-                  </label>
-                  <textarea
-                    rows={7}
-                    value={postMessage}
-                    onChange={(e) => setPostMessage(e.target.value)}
-                    placeholder="Bấm 'AI soạn bài từ SOP' hoặc tự nhập nội dung bài đăng Fanpage tại đây..."
-                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2.5 text-xs text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#0284C7]"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-1">
-                  <p className="text-[11px] text-[#64748B]">
-                    Bài đăng sẽ hiển thị công khai trên bảng tin Fanpage ngay sau khi bấm gửi.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busyKey === 'publish-post' || postMessage.trim().length < 5}
-                    onClick={handlePublishPost}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 shrink-0 cursor-pointer"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    {busyKey === 'publish-post' ? 'Đang đăng...' : 'Đăng lên Fanpage ngay'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Live 24/7 Messenger / Comment Auto-Reply & Auto-Post Logs */}
+          {/* Left: Real Pending Approvals Queue (1-Click Approve & Execute) */}
           <div className="lg:col-span-6 rounded-xl border border-[#CBD5E1] bg-white flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-[#0F172A]">
-                  Nhật ký tự động 24/7 (Messenger, Bình luận &amp; Đăng bài)
+                <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
+                  <ShieldCheck className="h-4 w-4 text-[#0284C7]" />
+                  Hàng đợi Duyệt Nháp &amp; Tool Rủi ro Cao ({pendingApprovalsCount} chờ duyệt)
                 </h3>
                 <p className="text-xs text-[#475569] mt-0.5">
-                  Mọi tin nhắn khách hỏi, bình luận Fanpage và bài viết do AI xử lý đều lưu tại đây.
+                  Bấm <strong>Duyệt &amp; Thực thi thật</strong> ngay tại đây (hoặc bấm nút trên
+                  Telegram) để AI gửi tin, đăng bài, gửi email hay ghi Sheet ngay lập tức.
                 </p>
               </div>
               <button
@@ -515,7 +338,7 @@ export default function WorkspaceRunTemplatesPage() {
                 onClick={async () => {
                   setBusyKey('refresh-events');
                   try {
-                    await loadSocialEvents();
+                    await loadSocialAndApprovals();
                   } finally {
                     setBusyKey(null);
                   }
@@ -529,15 +352,125 @@ export default function WorkspaceRunTemplatesPage() {
               </button>
             </div>
 
-            <div className="divide-y divide-[#E2E8F0] max-h-[540px] overflow-y-auto">
+            <div className="divide-y divide-[#E2E8F0] max-h-[580px] overflow-y-auto">
+              {approvals.length === 0 ? (
+                <div className="p-8 text-center space-y-2">
+                  <p className="text-xs font-semibold text-[#0F172A]">
+                    Chưa có yêu cầu nào đang chờ duyệt
+                  </p>
+                  <p className="text-xs text-[#64748B] max-w-sm mx-auto">
+                    Khi kênh bật chế độ <strong>Duyệt nháp</strong> hoặc Tool bật{' '}
+                    <strong>Hỏi duyệt Telegram</strong>, mọi bản nháp &amp; thao tác nhạy cảm sẽ
+                    xuất hiện tại đây để bạn bấm duyệt 1 chạm.
+                  </p>
+                </div>
+              ) : (
+                approvals.map((item) => (
+                  <div key={item.id} className="p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[10px] font-bold rounded bg-[#EFF6FF] border border-[#BAE6FD] text-[#0369A1] px-1.5 py-0.5">
+                          {item.id}
+                        </span>
+                        <span className="text-xs font-bold text-[#0F172A] truncate">
+                          {item.title}
+                        </span>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                          item.status === 'pending'
+                            ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                            : item.status === 'approved_executed'
+                              ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                              : item.status === 'rejected'
+                                ? 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]'
+                                : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                        }`}
+                      >
+                        {item.status === 'pending'
+                          ? 'Chờ duyệt'
+                          : item.status === 'approved_executed'
+                            ? 'Đã duyệt & Thực thi'
+                            : item.status === 'rejected'
+                              ? 'Đã từ chối'
+                              : 'Lỗi thực thi'}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-[#475569]">
+                      Nhân sự: <strong className="text-[#0F172A]">{item.agentTitle || item.agentId}</strong>
+                      {item.connectionLabel ? ` · Kênh: ${item.connectionLabel}` : ''}
+                      {item.toolKey ? ` · Tool: ${item.toolKey}` : ''} ·{' '}
+                      <span className="font-mono">{new Date(item.createdAt).toLocaleString('vi-VN')}</span>
+                    </p>
+
+                    <div className="rounded-md bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A] whitespace-pre-wrap">
+                      {item.summary}
+                    </div>
+
+                    {item.executionResult && (
+                      <div className="rounded-md bg-[#EFF6FF] border border-[#BAE6FD] px-3 py-1.5 text-[11px] text-[#0369A1]">
+                        <strong>Kết quả:</strong> {item.executionResult}
+                      </div>
+                    )}
+
+                    {item.status === 'pending' && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busyKey === `apr-approve-${item.id}`}
+                          onClick={() => handleApprovalAction(item.id, 'approve')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {busyKey === `apr-approve-${item.id}`
+                            ? 'Đang thực thi...'
+                            : 'Duyệt & Thực thi thật'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === `apr-reject-${item.id}`}
+                          onClick={() => handleApprovalAction(item.id, 'reject')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-xs font-semibold px-3 py-1.5 cursor-pointer"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Từ chối
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Right: Live 24/7 Execution Logs */}
+          <div className="lg:col-span-6 rounded-xl border border-[#CBD5E1] bg-white flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Nhật ký tự động 24/7 ({socialEvents.length})
+                </h3>
+                <p className="text-xs text-[#475569] mt-0.5">
+                  Mọi tin nhắn khách hỏi, bình luận, tác vụ lịch hẹn và thao tác đã duyệt đều ghi
+                  vết tại đây. Đăng bài thủ công thực hiện trực tiếp tại{' '}
+                  <Link href="/workspace/kenh-ket-noi" className="text-[#0284C7] font-semibold underline">
+                    Bước 1 · Live Hub
+                  </Link>
+                  .
+                </p>
+              </div>
+            </div>
+
+            <div className="divide-y divide-[#E2E8F0] max-h-[580px] overflow-y-auto">
               {socialEvents.length === 0 ? (
                 <div className="p-8 text-center space-y-2">
                   <p className="text-xs font-semibold text-[#0F172A]">
                     Chưa có hoạt động tự động nào được ghi nhận
                   </p>
                   <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-                    Khi khách nhắn Messenger, bình luận trên Fanpage hoặc bạn bấm Đăng bài ở cột bên
-                    trái, lịch sử phản hồi thực tế sẽ xuất hiện ngay tại đây.
+                    Khi khách nhắn tin, bình luận hoặc lịch hẹn chạy, toàn bộ phản hồi thực tế sẽ
+                    xuất hiện ngay tại đây.
                   </p>
                 </div>
               ) : (
@@ -555,24 +488,41 @@ export default function WorkspaceRunTemplatesPage() {
                               <MessageSquare className="h-3 w-3" />
                             )}
                             {isPost
-                              ? 'Đăng bài Fanpage'
+                              ? 'Đăng bài'
                               : isComment
-                                ? 'Trả lời bình luận'
-                                : 'Trả lời Messenger'}
+                                ? 'Bình luận'
+                                : ev.kind === 'scheduled_task'
+                                  ? 'Lịch hẹn / Duyệt'
+                                  : 'Tin nhắn'}
                           </span>
                           <span className="text-xs font-semibold text-[#0F172A]">
                             {ev.platformName}
                           </span>
+                          {ev.agentId && (
+                            <span className="font-mono text-[10px] text-[#0369A1]">
+                              {ev.agentId}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
                               ev.status === 'success'
                                 ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                                : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                                : ev.status === 'draft_pending'
+                                  ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                                  : ev.status === 'skipped_by_policy'
+                                    ? 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]'
+                                    : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
                             }`}
                           >
-                            {ev.status === 'success' ? 'Thành công' : 'Lỗi'}
+                            {ev.status === 'success'
+                              ? 'Thành công'
+                              : ev.status === 'draft_pending'
+                                ? 'Chờ duyệt'
+                                : ev.status === 'skipped_by_policy'
+                                  ? 'Bỏ qua theo quyền'
+                                  : 'Lỗi'}
                           </span>
                           <span className="text-[11px] text-[#64748B] font-mono">
                             {new Date(ev.createdAt).toLocaleString('vi-VN')}
@@ -583,16 +533,14 @@ export default function WorkspaceRunTemplatesPage() {
                       {ev.incomingText && (
                         <div className="rounded-md bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-xs text-[#334155]">
                           <span className="font-semibold text-[#64748B]">
-                            {isPost ? 'Chủ đề: ' : 'Khách nhắn: '}
+                            {isPost ? 'Chủ đề: ' : 'Đầu vào: '}
                           </span>
                           {ev.incomingText}
                         </div>
                       )}
 
                       <div className="rounded-md bg-[#EFF6FF] border border-[#BAE6FD] px-3 py-2 text-xs text-[#0F172A] whitespace-pre-wrap">
-                        <span className="font-semibold text-[#0369A1]">
-                          {isPost ? 'Nội dung đã đăng: ' : 'AI trả lời: '}
-                        </span>
+                        <span className="font-semibold text-[#0369A1]">Kết quả AI: </span>
                         {ev.outputText}
                       </div>
 

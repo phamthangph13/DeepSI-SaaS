@@ -2,6 +2,7 @@ import {
   getAgentPolicy,
   getStoredConnectionWithTokens,
   listAgentRoles,
+  listUserConnections,
   recordSocialAutomationEvent,
   updateScheduledTask,
   type SocialAutomationEvent,
@@ -11,28 +12,10 @@ import {
   detectPlatformFamily,
   type AgentScheduledTask,
 } from '@/lib/governance';
-import { decryptTokenPayload } from '@/lib/platformOAuth';
-import {
-  generateFacebookPostDraft,
-  generateScheduledTaskOutput,
-  type AIGuardrailContext,
-} from '@/lib/aiEngine';
-import { updateUser, type SaaSUser } from '@/lib/saasStore';
-
-function intersectDocIds(
-  aMode: 'all-active' | 'selected' | undefined,
-  aIds: string[] | undefined,
-  bMode: 'all-active' | 'selected' | undefined,
-  bIds: string[] | undefined
-): string[] | null {
-  const aSelected = aMode === 'selected' ? aIds || [] : null;
-  const bSelected = bMode === 'selected' ? bIds || [] : null;
-  if (aSelected && bSelected) {
-    const setB = new Set(bSelected);
-    return aSelected.filter((id) => setB.has(id));
-  }
-  return aSelected ?? bSelected ?? null;
-}
+import type { SaaSUser } from '@/lib/saasStore';
+import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
+import { executeRealToolAction } from '@/lib/toolExecutor';
+import { createPendingApproval } from '@/lib/approvals';
 
 export async function executeScheduledTask(
   task: AgentScheduledTask,
@@ -44,7 +27,10 @@ export async function executeScheduledTask(
   event: SocialAutomationEvent;
   updatedTask: AgentScheduledTask | null;
 }> {
-  const roles = await listAgentRoles();
+  const [roles, allConnections] = await Promise.all([
+    listAgentRoles(),
+    listUserConnections(user.id),
+  ]);
   const agent = roles.find((r) => r.id === task.agentId);
   const agentTitle = agent?.title || task.agentId;
 
@@ -53,21 +39,7 @@ export async function executeScheduledTask(
     ? await getStoredConnectionWithTokens({ userId: user.id, connectionId: task.connectionId })
     : null;
 
-  const channelName = conn ? `${conn.accountLabel} (${conn.platformName})` : 'Nội bộ Workspace';
-
-  const guardrails: AIGuardrailContext = {
-    allowedDocIds: intersectDocIds(
-      policy?.docAccessMode,
-      policy?.allowedDocIds,
-      conn?.dataPolicy?.docAccessMode,
-      conn?.dataPolicy?.allowedDocIds
-    ),
-    allowedActions: policy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
-    forbiddenRules: policy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-    customPersonaNote: policy?.customPersonaNote,
-  };
-
-  // Enforce Free plan monthly token limit (1B tokens/month)
+  // Enforce Free plan monthly token limit
   if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
     const msg =
       'Tài khoản Free đã chạm hạn mức 1B token tháng này — tác vụ hẹn giờ tạm hoãn. Nâng cấp Mythos để chạy không giới hạn.';
@@ -117,31 +89,22 @@ export async function executeScheduledTask(
     return { ok: true, status: 'draft_pending', output: msg, event, updatedTask };
   }
 
-  const isFacebookPost =
-    task.taskType === 'auto_post' &&
-    conn &&
-    conn.status === 'connected' &&
-    detectPlatformFamily(conn.platformName || conn.platformId) === 'facebook';
+  // Run full DeepSI-M1 Agentic Orchestrator (inherits Custom .md + 3-tier Allow/Deny SOP + 36 Tools!)
+  const scheduledPrompt = `[TÁC VỤ HẸN GIỜ TỰ ĐỘNG · ${task.taskType}]
+Tiêu đề: ${task.title}
+Yêu cầu chi tiết: ${task.prompt}
+Hãy thực hiện đúng nhiệm vụ theo Hồ sơ Custom & tài liệu SOP được cấp phép, trả về nội dung hoàn chỉnh sẵn sàng gửi/đăng.`;
 
-  const generated = isFacebookPost
-    ? await generateFacebookPostDraft({
-        user,
-        topic: `${task.title} — ${task.prompt}`,
-        guardrails,
-      })
-    : await generateScheduledTaskOutput({
-        user,
-        agentTitle,
-        taskTitle: task.title,
-        taskPrompt: task.prompt,
-        channelName,
-        guardrails,
-      });
+  const orch = await runAgenticWorkflow({
+    user,
+    connection: conn,
+    incomingText: scheduledPrompt,
+    agentIdOverride: task.agentId,
+    dryRun: false,
+  });
 
-  await updateUser(user.id, (u) => ({
-    ...u,
-    tokensUsedThisMonth: u.tokensUsedThisMonth + generated.tokensEstimated,
-  }));
+  const generatedText = orch.replyText;
+  const family = conn ? detectPlatformFamily(conn.platformName || conn.platformId) : '';
 
   const mustDraft =
     task.requireApproval ||
@@ -149,57 +112,156 @@ export async function executeScheduledTask(
     conn?.approvalMode === 'draft-approval';
 
   let finalStatus: 'success' | 'draft_pending' | 'failed' = mustDraft ? 'draft_pending' : 'success';
-  let externalId: string | undefined;
   let errorMessage: string | undefined;
+  let deliveryOutcome = '';
 
-  // Live publish to Facebook Fanpage when allowed and not draft-only
-  if (isFacebookPost && conn && !mustDraft) {
-    const canPost = conn.channelPermissions?.auto_post_feed !== false;
-    const tokens = decryptTokenPayload(conn.encryptedTokens);
-    const pageId =
-      (typeof tokens?.pageId === 'string' && tokens.pageId) || conn.providerAccountId || '';
-    const pageAccessToken =
-      typeof tokens?.pageAccessToken === 'string' ? tokens.pageAccessToken : '';
-
-    if (!canPost) {
-      finalStatus = 'draft_pending';
-      errorMessage = 'Quyền "Đăng bài trực tiếp lên Fanpage" đang tắt trên kênh này — lưu dạng nháp.';
-    } else if (pageId && pageAccessToken) {
-      const fbRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            message: generated.text,
-            access_token: pageAccessToken,
-          }),
-        }
-      );
-      const fbJson = await fbRes.json().catch(() => ({}));
-      if (fbRes.ok && fbJson?.id) {
-        externalId = String(fbJson.id);
-        finalStatus = 'success';
+  if (mustDraft) {
+    // Queue real pending approval so user can click 1 button in Step 4 or Telegram to execute!
+    const createdApr = await createPendingApproval({
+      userId: user.id,
+      kind: 'scheduled_post',
+      title: `[Lịch hẹn] ${task.title}`,
+      summary: generatedText.slice(0, 700),
+      agentId: task.agentId,
+      agentTitle,
+      connectionId: conn?.id,
+      connectionLabel: conn?.accountLabel || `Nội bộ · ${agentTitle}`,
+      platformFamily: family || undefined,
+      replyText: generatedText,
+      templateId: orch.templateId,
+    });
+    deliveryOutcome = `Đã lưu vào Hàng đợi Duyệt (${createdApr.id}) chờ xác nhận trước khi gửi/đăng.`;
+  } else if (conn && conn.status === 'connected') {
+    // Real live delivery based on target platform family!
+    const emptyCfgMap = new Map();
+    if (family === 'facebook' && task.taskType === 'auto_post') {
+      if (conn.channelPermissions?.auto_post_feed === false) {
+        finalStatus = 'draft_pending';
+        errorMessage = 'Quyền "Đăng bài trực tiếp lên Fanpage" đang tắt — đã lưu dạng nháp.';
       } else {
-        finalStatus = 'failed';
-        errorMessage = fbJson?.error?.message || 'Meta từ chối đăng bài theo lịch.';
+        deliveryOutcome = await executeRealToolAction({
+          toolKey: 'fb_publish_post',
+          args: { message: generatedText },
+          user,
+          agentId: task.agentId,
+          allConnections,
+          platformConfigsByConnId: emptyCfgMap,
+          sourceConnection: conn,
+          allowedConnIds: new Set([conn.id]),
+          deniedConnIds: new Set(),
+          permittedDocsText: '',
+          sourceChannelLabel: conn.accountLabel,
+          dryRun: false,
+        });
+        if (deliveryOutcome.includes('từ chối') || deliveryOutcome.includes('thiếu')) {
+          finalStatus = 'failed';
+          errorMessage = deliveryOutcome;
+        }
       }
-    } else {
-      finalStatus = 'draft_pending';
-      errorMessage = 'Chưa có Page Access Token chính thức từ Meta — đã lưu bài dạng nháp.';
+    } else if (family === 'telegram') {
+      deliveryOutcome = await executeRealToolAction({
+        toolKey: 'tg_notify_team_group',
+        args: { title: task.title, summary: generatedText },
+        user,
+        agentId: task.agentId,
+        allConnections,
+        platformConfigsByConnId: emptyCfgMap,
+        sourceConnection: conn,
+        allowedConnIds: new Set([conn.id]),
+        deniedConnIds: new Set(),
+        permittedDocsText: '',
+        sourceChannelLabel: conn.accountLabel,
+        dryRun: false,
+      });
+      if (deliveryOutcome.includes('từ chối') || deliveryOutcome.includes('chưa cấu hình')) {
+        finalStatus = 'failed';
+        errorMessage = deliveryOutcome;
+      }
+    } else if (family === 'google-sheets') {
+      deliveryOutcome = await executeRealToolAction({
+        toolKey: 'sheets_append_order',
+        args: {
+          customerName: `[Lịch hẹn] ${task.title}`,
+          items: generatedText.slice(0, 400),
+          status: 'Tự động định kỳ',
+        },
+        user,
+        agentId: task.agentId,
+        allConnections,
+        platformConfigsByConnId: emptyCfgMap,
+        sourceConnection: conn,
+        allowedConnIds: new Set([conn.id]),
+        deniedConnIds: new Set(),
+        permittedDocsText: '',
+        sourceChannelLabel: conn.accountLabel,
+        dryRun: false,
+      });
+      if (deliveryOutcome.includes('từ chối') || deliveryOutcome.includes('Không tìm thấy')) {
+        finalStatus = 'failed';
+        errorMessage = deliveryOutcome;
+      }
+    } else if (family === 'google-mail') {
+      deliveryOutcome = await executeRealToolAction({
+        toolKey: 'gmail_send_or_reply',
+        args: {
+          to: user.email,
+          subject: `[DeepSI AI · ${agentTitle}] ${task.title}`,
+          body: generatedText,
+        },
+        user,
+        agentId: task.agentId,
+        allConnections,
+        platformConfigsByConnId: emptyCfgMap,
+        sourceConnection: conn,
+        allowedConnIds: new Set([conn.id]),
+        deniedConnIds: new Set(),
+        permittedDocsText: '',
+        sourceChannelLabel: conn.accountLabel,
+        dryRun: false,
+      });
+      if (deliveryOutcome.includes('từ chối') || deliveryOutcome.includes('thiếu')) {
+        finalStatus = 'failed';
+        errorMessage = deliveryOutcome;
+      }
+    }
+  } else {
+    // Internal task (no target connection) → if user has Telegram connected, deliver report there too!
+    const tgConn = allConnections.find(
+      (c) =>
+        c.status === 'connected' &&
+        detectPlatformFamily(c.platformName || c.platformId) === 'telegram'
+    );
+    if (tgConn && (task.taskType === 'periodic_report' || task.taskType === 'inventory_check')) {
+      deliveryOutcome = await executeRealToolAction({
+        toolKey: 'tg_notify_team_group',
+        args: { title: `[Báo cáo tự động] ${task.title}`, summary: generatedText },
+        user,
+        agentId: task.agentId,
+        allConnections,
+        platformConfigsByConnId: new Map(),
+        sourceConnection: tgConn,
+        allowedConnIds: new Set([tgConn.id]),
+        deniedConnIds: new Set(),
+        permittedDocsText: '',
+        sourceChannelLabel: `Nội bộ · ${agentTitle}`,
+        dryRun: false,
+      });
     }
   }
+
+  const combinedOutput = deliveryOutcome
+    ? `${generatedText}\n\n— Kết quả thực thi: ${deliveryOutcome}`
+    : generatedText;
 
   const event = await recordSocialAutomationEvent({
     userId: user.id,
     connectionId: conn?.id || 'internal',
     agentId: task.agentId,
     platformName: conn?.accountLabel || `Nội bộ · ${agentTitle}`,
-    kind: isFacebookPost ? 'auto_post' : 'scheduled_task',
+    kind: family === 'facebook' && task.taskType === 'auto_post' ? 'auto_post' : 'scheduled_task',
     incomingText: `[Lịch hẹn] ${task.title}`,
-    outputText: generated.text,
-    externalId,
-    provider: generated.provider,
+    outputText: combinedOutput,
+    provider: orch.provider,
     status: finalStatus,
     errorMessage,
   });
@@ -208,7 +270,7 @@ export async function executeScheduledTask(
   const updatedTask = await updateScheduledTask(user.id, task.id, {
     lastRunAt: now.toISOString(),
     lastStatus: finalStatus,
-    lastOutput: generated.text,
+    lastOutput: combinedOutput,
     runCount: task.runCount + 1,
     enabled: task.scheduleType === 'once' ? false : task.enabled,
     nextRunAt: task.scheduleType === 'once' ? undefined : computeNextRunAt(task, now),
@@ -217,7 +279,7 @@ export async function executeScheduledTask(
   return {
     ok: finalStatus !== 'failed',
     status: finalStatus,
-    output: generated.text,
+    output: combinedOutput,
     event,
     updatedTask,
   };

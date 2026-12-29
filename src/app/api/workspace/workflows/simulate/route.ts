@@ -11,6 +11,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const templateId = typeof body.templateId === 'string' ? body.templateId.trim() : '';
     const connectionId = typeof body.connectionId === 'string' ? body.connectionId.trim() : '';
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
     const incomingText = typeof body.incomingText === 'string' ? body.incomingText.trim() : '';
     const isComment = Boolean(body.isComment);
 
@@ -38,6 +39,7 @@ export async function POST(request: Request) {
       connection,
       incomingText,
       isComment,
+      agentIdOverride: agentId || undefined,
       templateOverride: template,
       dryRun: true,
     });

@@ -1,7 +1,6 @@
 import {
   findActiveTemplateForConnection,
   getAgentPolicy,
-  getStoredConnectionWithTokens,
   listAgentRoles,
   listUserConnections,
   type AgentWorkflowTemplate,
@@ -14,6 +13,7 @@ import {
   detectPlatformFamily,
   resolveEffectiveDocs,
   type WorkflowEdgeCondition,
+  type WorkflowPlatformNodeConfig,
 } from '@/lib/governance';
 import { updateUser, type SaaSUser } from '@/lib/saasStore';
 import {
@@ -28,9 +28,8 @@ import {
   getDefaultToolKeysForAgent,
   getToolByKey,
 } from '@/lib/agentTools';
-import { decryptTokenPayload } from '@/lib/platformOAuth';
-import { sendTelegramMessage } from '@/lib/telegramApi';
-import { callTikTokShopApi } from '@/lib/tiktokShopApi';
+import { executeRealToolAction } from '@/lib/toolExecutor';
+import { createPendingApproval } from '@/lib/approvals';
 
 export interface ExecutedToolLog {
   toolKey: string;
@@ -65,6 +64,8 @@ export interface OrchestratorResult {
   escalatedToHuman: boolean;
   templateId?: string;
   templateName?: string;
+  pendingApprovalIds: string[];
+  effectiveApprovalMode?: 'auto' | 'draft-approval';
   trace: AgentExecutionStep[];
 }
 
@@ -104,191 +105,18 @@ function checkKeywordFastMatch(edge: WorkflowEdge, incomingText: string): boolea
   );
 }
 
-async function executeLiveTool(input: {
-  toolKey: string;
-  args: Record<string, unknown>;
-  user: SaaSUser;
-  allConnections: PlatformConnection[];
-  allowedConnIds: Set<string> | null;
-  deniedConnIds: Set<string>;
-  permittedDocsText: string;
-  sourceChannelLabel: string;
-  dryRun: boolean;
-}): Promise<string> {
-  const { toolKey, args, dryRun } = input;
-
-  if (toolKey === 'search_sop_knowledge') {
-    const q = normalizeText(String(args.query || ''));
-    if (!q) return input.permittedDocsText.slice(0, 1200);
-    const matchingLines = input.permittedDocsText
-      .split('\n')
-      .filter((line) => normalizeText(line).includes(q))
-      .slice(0, 12);
-    return matchingLines.length > 0
-      ? matchingLines.join('\n')
-      : 'Không tìm thấy thông tin khớp trong các tài liệu SOP được cấp quyền cho nhân sự này.';
-  }
-
-  if (toolKey === 'extract_customer_profile') {
-    return `Đã chuẩn hóa hồ sơ khách: ${JSON.stringify(args)}`;
-  }
-
-  if (toolKey === 'escalate_to_human') {
-    return `Đã gắn cờ chuyển quản lý xử lý: ${String(args.reason || 'Yêu cầu hỗ trợ trực tiếp')}`;
-  }
-
-  if (toolKey === 'schedule_followup_task') {
-    return dryRun
-      ? `[Mô phỏng] Sẽ tự hẹn nhắc lại khách sau ${String(args.delayHours || 4)} giờ.`
-      : `Đã ghi nhận lịch bám đuổi sau ${String(args.delayHours || 4)} giờ.`;
-  }
-
-  const findPermittedConnection = (familyWanted: string) =>
-    input.allConnections.find((c) => {
-      if (c.status !== 'connected') return false;
-      if (detectPlatformFamily(c.platformName || c.platformId) !== familyWanted) return false;
-      if (input.deniedConnIds.has(c.id)) return false;
-      if (input.allowedConnIds && input.allowedConnIds.size > 0 && !input.allowedConnIds.has(c.id)) {
-        return false;
-      }
-      return true;
-    });
-
-  // Telegram Team Notification
-  if (toolKey === 'tg_notify_team_group' || toolKey === 'tg_send_approval_card') {
-    const tgConn = findPermittedConnection('telegram');
-    if (!tgConn) {
-      return 'Không có kênh Telegram nào được cấp quyền cho nhân sự này.';
-    }
-    const title = String(args.title || 'Thông báo từ DeepSI AI');
-    const summary = String(args.summary || args.details || '');
-    if (dryRun) {
-      return `[Mô phỏng] Đã gửi thông báo "${title}" tới Telegram (${tgConn.accountLabel}).`;
-    }
-    const stored = await getStoredConnectionWithTokens({
-      userId: input.user.id,
-      connectionId: tgConn.id,
-    });
-    const tokens = decryptTokenPayload(stored?.encryptedTokens) || {};
-    const botToken =
-      (typeof tokens.botToken === 'string' && tokens.botToken) ||
-      process.env.TELEGRAM_MASTER_BOT_TOKEN?.trim() ||
-      '';
-    const chatId = typeof tokens.chatId === 'string' ? tokens.chatId : '';
-    if (!botToken || !chatId) {
-      return `Kênh Telegram (${tgConn.accountLabel}) chưa có chatId nhận thông báo.`;
-    }
-    const sent = await sendTelegramMessage({
-      botToken,
-      chatId,
-      text: `🔔 ${title}\nKênh nguồn: ${input.sourceChannelLabel}\n${summary}`,
-    });
-    return sent.ok
-      ? `Đã gửi thông báo thành công sang Telegram (${tgConn.accountLabel}).`
-      : `Telegram từ chối gửi: ${sent.description || 'unknown'}`;
-  }
-
-  // Google Sheets Append Order / CRM
-  if (toolKey === 'sheets_append_order') {
-    const shConn = findPermittedConnection('google-sheets');
-    if (!shConn) {
-      return 'Chưa có kênh Google Sheets nào được cấp quyền ghi cho nhân sự này.';
-    }
-    const row = [
-      new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
-      input.sourceChannelLabel,
-      String(args.customerName || ''),
-      String(args.phone || ''),
-      String(args.items || ''),
-      String(args.totalAmount || ''),
-      String(args.status || 'Đơn mới AI'),
-      String(args.note || ''),
-    ];
-    if (dryRun) {
-      return `[Mô phỏng] Đã ghi dòng mới vào Google Sheets (${shConn.accountLabel}): ${row.join(' | ')}`;
-    }
-    const stored = await getStoredConnectionWithTokens({
-      userId: input.user.id,
-      connectionId: shConn.id,
-    });
-    const tokens = decryptTokenPayload(stored?.encryptedTokens) || {};
-    const accessToken = typeof tokens.accessToken === 'string' ? tokens.accessToken : '';
-    if (!accessToken) return 'Google Sheets thiếu OAuth token.';
-
-    const listRes = await fetch(
-      "https://www.googleapis.com/drive/v3/files?q=mimeType='application/vnd.google-apps.spreadsheet'+and+trashed=false&orderBy=modifiedTime+desc&fields=files(id,name)&pageSize=1",
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    );
-    const listJson = await listRes.json().catch(() => ({}));
-    const sheetId = listJson?.files?.[0]?.id;
-    if (!sheetId) return 'Không tìm thấy file Google Sheets nào trong tài khoản.';
-
-    const appRes = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/A1:append?valueInputOption=USER_ENTERED`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ values: [row] }),
-      }
-    );
-    return appRes.ok
-      ? `Đã ghi thành công 1 dòng đơn hàng mới vào Google Sheets (${listJson.files[0].name}).`
-      : 'Google Sheets từ chối ghi dòng (kiểm tra lại quyền OAuth).';
-  }
-
-  // TikTok Shop Product / Order Lookup
-  if (toolKey === 'tiktok_search_products' || toolKey === 'tiktok_lookup_order') {
-    const ttConn = findPermittedConnection('tiktok-shop');
-    if (!ttConn) {
-      return 'Chưa có gian hàng TikTok Shop nào được cấp quyền cho nhân sự này.';
-    }
-    if (dryRun) {
-      return `[Mô phỏng] Đã gọi API TikTok Shop (${ttConn.accountLabel}) cho ${toolKey} với tham số ${JSON.stringify(args)}.`;
-    }
-    const stored = await getStoredConnectionWithTokens({
-      userId: input.user.id,
-      connectionId: ttConn.id,
-    });
-    const tokens = decryptTokenPayload(stored?.encryptedTokens) || {};
-    const accessToken = typeof tokens.accessToken === 'string' ? tokens.accessToken : '';
-    const shopCipher = typeof tokens.shopCipher === 'string' ? tokens.shopCipher : '';
-    if (!accessToken || !shopCipher) return 'TikTok Shop thiếu token hoặc shop_cipher.';
-
-    const pathname =
-      toolKey === 'tiktok_search_products'
-        ? '/product/202309/products/search'
-        : '/order/202309/orders/search';
-    const apiRes = await callTikTokShopApi({
-      method: 'POST',
-      pathname,
-      query: { shop_cipher: shopCipher, page_size: '5' },
-      body: {},
-      accessToken,
-      connectionId: ttConn.id,
-      tokenBundle: tokens,
-    });
-    return apiRes.ok
-      ? JSON.stringify(apiRes.data || {}).slice(0, 1400)
-      : `TikTok Shop API lỗi: ${apiRes.message}`;
-  }
-
-  return dryRun
-    ? `[Mô phỏng] Đã thực thi công cụ ${toolKey} (${JSON.stringify(args)}).`
-    : `Đã ghi nhận hành động ${toolKey}.`;
-}
-
 /**
  * Core Multi-Agent Orchestrator powered by DeepSI-M1.
- * Executes Canvas workflow graph (Nodes + Conditions + 3-Tier Document RBAC + Custom .md + 36-Tool Registry).
+ * Executes Canvas workflow graph (Agent Nodes + Platform Node Resource Scoping + Conditions + 3-Tier Document RBAC + Custom .md + 36-Tool Registry + Real Approvals).
  */
 export async function runAgenticWorkflow(input: {
   user: SaaSUser;
   connection?: PlatformConnection | null;
   incomingText: string;
   isComment?: boolean;
+  targetRecipientId?: string;
+  targetCommentId?: string;
+  agentIdOverride?: string;
   templateOverride?: AgentWorkflowTemplate | null;
   dryRun?: boolean;
 }): Promise<OrchestratorResult> {
@@ -308,9 +136,40 @@ export async function runAgenticWorkflow(input: {
     ? `${input.connection.platformName} (${input.connection.accountLabel})`
     : 'Kênh thử nghiệm';
 
+  // Map every Platform Node's platformConfig by connectionId (refId)
+  const platformConfigsByConnId = new Map<string, WorkflowPlatformNodeConfig>();
+  if (template) {
+    for (const node of template.nodes) {
+      if (node.kind === 'platform' && node.platformConfig) {
+        platformConfigsByConnId.set(node.refId, node.platformConfig);
+        // Also map by actual connection id if refId was platformId
+        const matched = allConnections.find(
+          (c) => c.id === node.refId || c.platformId === node.refId
+        );
+        if (matched) platformConfigsByConnId.set(matched.id, node.platformConfig);
+      }
+    }
+  }
+
+  const sourcePlatformConfig = input.connection
+    ? platformConfigsByConnId.get(input.connection.id)
+    : undefined;
+
+  // Determine effective approvalMode (Platform Node override > Connection setting)
+  const effectiveApprovalMode: 'auto' | 'draft-approval' =
+    sourcePlatformConfig?.approvalMode && sourcePlatformConfig.approvalMode !== 'inherit'
+      ? sourcePlatformConfig.approvalMode
+      : input.connection?.approvalMode === 'draft-approval'
+        ? 'draft-approval'
+        : 'auto';
+
   // Determine starting Agent Node
   let currentNode: WorkflowNode | undefined;
-  if (template && template.nodes.length > 0) {
+  if (input.agentIdOverride) {
+    currentNode = template?.nodes.find(
+      (n) => n.kind === 'agent' && n.refId === input.agentIdOverride
+    );
+  } else if (template && template.nodes.length > 0) {
     const platNode = input.connection
       ? template.nodes.find(
           (n) =>
@@ -334,8 +193,8 @@ export async function runAgenticWorkflow(input: {
     }
   }
 
-  // Fallback role if no template or no agent node
   const fallbackAgentId =
+    input.agentIdOverride ||
     input.connection?.assignedAgentIds[0] ||
     input.user.activeAgentIds[0] ||
     allRoles[0]?.id ||
@@ -358,6 +217,7 @@ export async function runAgenticWorkflow(input: {
     };
 
   const trace: AgentExecutionStep[] = [];
+  const pendingApprovalIds: string[] = [];
   const visitedNodeIds = new Set<string>();
   let totalTokens = 0;
   let escalatedToHuman = false;
@@ -380,27 +240,42 @@ export async function runAgenticWorkflow(input: {
     const policy = await getAgentPolicy(input.user.id, role);
     const nodeCfg = currentNode?.nodeConfig;
 
+    // Platform Node channel SOP restriction takes precedence over Step 1 connection dataPolicy
+    const effectiveChannelDocMode =
+      sourcePlatformConfig?.channelDocAccessMode === 'selected'
+        ? 'selected'
+        : input.connection?.dataPolicy?.docAccessMode;
+    const effectiveChannelAllowedDocs =
+      sourcePlatformConfig?.channelDocAccessMode === 'selected'
+        ? sourcePlatformConfig.channelAllowedDocIds
+        : input.connection?.dataPolicy?.allowedDocIds;
+
     // 1. 3-Tier Document RBAC (Deny Always Wins!)
     const { permittedDocs, deniedDocs, customProfileDocs } = resolveEffectiveDocs({
       allDocs: input.user.knowledgeDocs,
       connectionId: input.connection?.id,
       templateDocScopeMode: template?.docScopeMode,
       templateAllowedDocIds: template?.allowedDocIds,
-      channelDocAccessMode: input.connection?.dataPolicy?.docAccessMode,
-      channelAllowedDocIds: input.connection?.dataPolicy?.allowedDocIds,
+      channelDocAccessMode: effectiveChannelDocMode,
+      channelAllowedDocIds: effectiveChannelAllowedDocs,
       agentPolicy: policy,
       nodeConfig: nodeCfg,
     });
 
     const useDefaultProfile = nodeCfg?.useDefaultProfile ?? policy.useDefaultProfile ?? true;
 
-    // 2. Effective Enabled Tools (Node override > Policy > Default preset)
+    // 2. Effective Enabled Tools & Execution Modes (Node override > Policy > Default preset)
     const enabledToolKeys =
       nodeCfg?.enabledToolKeys && nodeCfg.enabledToolKeys.length > 0
         ? nodeCfg.enabledToolKeys
         : policy.enabledToolKeys && policy.enabledToolKeys.length > 0
           ? policy.enabledToolKeys
           : getDefaultToolKeysForAgent(role.id);
+
+    const effectiveToolModes = {
+      ...(policy.toolExecutionModes || {}),
+      ...(nodeCfg?.toolExecutionModes || {}),
+    };
 
     // 3. Outgoing Handoff Edges from this Agent Node
     const outgoingEdges =
@@ -437,7 +312,10 @@ export async function runAgenticWorkflow(input: {
           {
             toolKey: 'handoff_to_agent',
             toolLabel: 'Chuyển ca nhanh theo Từ khóa khớp điều kiện',
-            args: { targetAgentId: targetRole.id, condition: describeEdgeConditions(fastMatchedEdge.edge) },
+            args: {
+              targetAgentId: targetRole.id,
+              condition: describeEdgeConditions(fastMatchedEdge.edge),
+            },
             outcome: `Khớp từ khóa điều kiện → chuyển ngay sang ${targetRole.id} (${targetRole.title})`,
             simulated: dryRun,
           },
@@ -573,17 +451,63 @@ export async function runAgenticWorkflow(input: {
             escalatedToHuman = true;
           }
 
-          const outcome = await executeLiveTool({
-            toolKey: tc.name,
-            args: tc.args,
-            user: input.user,
-            allConnections,
-            allowedConnIds: allowedConnSet,
-            deniedConnIds: deniedConnSet,
-            permittedDocsText: sopContext,
-            sourceChannelLabel: channelLabel,
-            dryRun,
-          });
+          const needsApproval =
+            effectiveToolModes[tc.name] === 'telegram-approval' ||
+            tc.name === 'tg_send_approval_card';
+
+          let outcome: string;
+          if (needsApproval) {
+            if (dryRun) {
+              outcome = `[Mô phỏng Duyệt] Thao tác "${spec?.label || tc.name}" sẽ được đẩy sang Hàng đợi Duyệt & gửi Thẻ Inline Buttons sang Telegram trước khi thực thi.`;
+            } else {
+              const created = await createPendingApproval({
+                userId: input.user.id,
+                kind: 'tool_action',
+                title:
+                  tc.name === 'tg_send_approval_card'
+                    ? String(tc.args.title || 'Yêu cầu duyệt từ AI')
+                    : spec?.label || tc.name,
+                summary:
+                  tc.name === 'tg_send_approval_card'
+                    ? String(tc.args.details || JSON.stringify(tc.args))
+                    : JSON.stringify(tc.args),
+                agentId: role.id,
+                agentTitle: role.title,
+                connectionId: input.connection?.id,
+                connectionLabel: channelLabel,
+                platformFamily: input.connection
+                  ? detectPlatformFamily(
+                      input.connection.platformName || input.connection.platformId
+                    )
+                  : undefined,
+                toolKey: tc.name === 'tg_send_approval_card' ? undefined : tc.name,
+                toolArgs: tc.args,
+                targetRecipientId: input.targetRecipientId,
+                targetCommentId: input.targetCommentId,
+                templateId: template?.id,
+              });
+              pendingApprovalIds.push(created.id);
+              outcome = `Đã đẩy yêu cầu duyệt (${created.id}) sang Hàng đợi Duyệt & gửi thẻ duyệt sang Telegram. Chờ quản lý bấm Duyệt để thực thi thật.`;
+            }
+          } else {
+            outcome = await executeRealToolAction({
+              toolKey: tc.name,
+              args: tc.args,
+              user: input.user,
+              agentId: role.id,
+              allConnections,
+              platformConfigsByConnId,
+              sourceConnection: input.connection,
+              targetRecipientId: input.targetRecipientId,
+              targetCommentId: input.targetCommentId,
+              allowedConnIds: allowedConnSet,
+              deniedConnIds: deniedConnSet,
+              permittedDocsText: sopContext,
+              sourceChannelLabel: channelLabel,
+              dryRun,
+            });
+          }
+
           stepToolLogs.push({
             toolKey: tc.name,
             toolLabel: spec?.label || tc.name,
@@ -599,7 +523,6 @@ export async function runAgenticWorkflow(input: {
           });
         }
 
-        // If handed off to another agent, record trace and jump to next hop immediately
         if (handoffTargetNode && hop < MAX_HOPS - 1) {
           totalTokens += stepTokens;
           trace.push({
@@ -621,7 +544,6 @@ export async function runAgenticWorkflow(input: {
           continue;
         }
 
-        // Finalize response after tool results
         const finalM1 = await callDeepSIM1({
           messages: followUpMsgs,
           maxTokens: 2048,
@@ -632,7 +554,6 @@ export async function runAgenticWorkflow(input: {
         finalReply = m1.content;
       }
     } else {
-      // Fallback to generateCustomerReply if DeepSI-M1 fails
       const fb = await generateCustomerReply({
         user: input.user,
         incomingText: input.incomingText,
@@ -671,7 +592,6 @@ export async function runAgenticWorkflow(input: {
     finalReply = `Chào bạn, đội ngũ CSKH của ${input.user.businessName} đã tiếp nhận thông tin và sẽ phản hồi chi tiết ngay ạ.`;
   }
 
-  // Persist real token usage on live runs
   if (!dryRun && totalTokens > 0) {
     await updateUser(input.user.id, (u) => ({
       ...u,
@@ -688,6 +608,8 @@ export async function runAgenticWorkflow(input: {
     escalatedToHuman,
     templateId: template?.id,
     templateName: template?.name,
+    pendingApprovalIds,
+    effectiveApprovalMode,
     trace,
   };
 }

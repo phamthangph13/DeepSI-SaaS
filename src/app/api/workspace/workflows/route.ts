@@ -10,7 +10,15 @@ import {
   type WorkflowNode,
 } from '@/lib/cmsStore';
 
-import type { OperatingSchedule } from '@/lib/governance';
+import type {
+  AllowedDriveResourceRule,
+  AllowedSpreadsheetRule,
+  OperatingSchedule,
+  WorkflowAgentNodeConfig,
+  WorkflowEdgeCondition,
+  WorkflowPlatformNodeConfig,
+} from '@/lib/governance';
+import type { ToolExecutionMode } from '@/lib/agentTools';
 
 function sanitizeIdList(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -21,6 +29,184 @@ function sanitizeIdList(raw: unknown): string[] | undefined {
 
 function parseSchedule(raw: unknown): OperatingSchedule | undefined {
   return raw === '24-7' || raw === 'after-hours' || raw === 'business-hours' ? raw : undefined;
+}
+
+function sanitizeNodeConfig(raw: unknown): WorkflowAgentNodeConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: WorkflowAgentNodeConfig = {};
+
+  if (typeof r.useDefaultProfile === 'boolean') out.useDefaultProfile = r.useDefaultProfile;
+  const customProfileDocIds = sanitizeIdList(r.customProfileDocIds);
+  if (customProfileDocIds) out.customProfileDocIds = customProfileDocIds;
+
+  if (r.docAccessMode === 'inherit' || r.docAccessMode === 'custom') {
+    out.docAccessMode = r.docAccessMode;
+  }
+  const allowedDocIds = sanitizeIdList(r.allowedDocIds);
+  if (allowedDocIds) out.allowedDocIds = allowedDocIds;
+  const deniedDocIds = sanitizeIdList(r.deniedDocIds);
+  if (deniedDocIds) out.deniedDocIds = deniedDocIds;
+
+  const enabledToolKeys = sanitizeIdList(r.enabledToolKeys);
+  if (enabledToolKeys) out.enabledToolKeys = enabledToolKeys;
+
+  if (r.toolExecutionModes && typeof r.toolExecutionModes === 'object') {
+    const modes: Record<string, ToolExecutionMode> = {};
+    for (const [k, v] of Object.entries(r.toolExecutionModes as Record<string, unknown>)) {
+      if (v === 'auto' || v === 'telegram-approval') {
+        modes[k.slice(0, 64)] = v;
+      }
+    }
+    if (Object.keys(modes).length > 0) out.toolExecutionModes = modes;
+  }
+
+  if (r.toolAssetBindings && typeof r.toolAssetBindings === 'object') {
+    const bindings: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(r.toolAssetBindings as Record<string, unknown>)) {
+      const list = sanitizeIdList(v);
+      if (list && list.length > 0) bindings[k.slice(0, 64)] = list;
+    }
+    if (Object.keys(bindings).length > 0) out.toolAssetBindings = bindings;
+  }
+
+  const allowedConnectionIds = sanitizeIdList(r.allowedConnectionIds);
+  if (allowedConnectionIds) out.allowedConnectionIds = allowedConnectionIds;
+  const deniedConnectionIds = sanitizeIdList(r.deniedConnectionIds);
+  if (deniedConnectionIds) out.deniedConnectionIds = deniedConnectionIds;
+
+  if (
+    r.autonomyMode === 'inherit' ||
+    r.autonomyMode === 'autonomous' ||
+    r.autonomyMode === 'confirm-risky' ||
+    r.autonomyMode === 'draft-only'
+  ) {
+    out.autonomyMode = r.autonomyMode;
+  }
+  if (typeof r.extraInstruction === 'string') {
+    out.extraInstruction = r.extraInstruction.slice(0, 2000);
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizePlatformConfig(raw: unknown): WorkflowPlatformNodeConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: WorkflowPlatformNodeConfig = {};
+
+  if (r.sheetsAccessMode === 'all' || r.sheetsAccessMode === 'selected') {
+    out.sheetsAccessMode = r.sheetsAccessMode;
+  }
+  if (Array.isArray(r.allowedSpreadsheets)) {
+    const list: AllowedSpreadsheetRule[] = [];
+    for (const item of r.allowedSpreadsheets.slice(0, 50)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const spreadsheetId = typeof obj.spreadsheetId === 'string' ? obj.spreadsheetId.trim().slice(0, 128) : '';
+      const spreadsheetName = typeof obj.spreadsheetName === 'string' ? obj.spreadsheetName.trim().slice(0, 200) : '';
+      if (!spreadsheetId) continue;
+      list.push({
+        spreadsheetId,
+        spreadsheetName: spreadsheetName || spreadsheetId,
+        sheetTitle:
+          typeof obj.sheetTitle === 'string' && obj.sheetTitle.trim()
+            ? obj.sheetTitle.trim().slice(0, 120)
+            : undefined,
+        access: obj.access === 'read-write' ? 'read-write' : 'read',
+      });
+    }
+    out.allowedSpreadsheets = list;
+  }
+
+  if (r.driveAccessMode === 'all' || r.driveAccessMode === 'selected') {
+    out.driveAccessMode = r.driveAccessMode;
+  }
+  if (Array.isArray(r.allowedDriveFiles)) {
+    const list: AllowedDriveResourceRule[] = [];
+    for (const item of r.allowedDriveFiles.slice(0, 80)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const fileId = typeof obj.fileId === 'string' ? obj.fileId.trim().slice(0, 128) : '';
+      if (!fileId) continue;
+      list.push({
+        fileId,
+        name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 200) : fileId,
+        mimeType: typeof obj.mimeType === 'string' ? obj.mimeType.slice(0, 120) : '',
+        isFolder: Boolean(obj.isFolder),
+      });
+    }
+    out.allowedDriveFiles = list;
+  }
+
+  if (Array.isArray(r.gmailAllowedFolders)) {
+    const valid = r.gmailAllowedFolders.filter(
+      (f): f is 'INBOX' | 'STARRED' | 'SENT' | 'ALL' =>
+        f === 'INBOX' || f === 'STARRED' || f === 'SENT' || f === 'ALL'
+    );
+    if (valid.length > 0) out.gmailAllowedFolders = Array.from(new Set(valid));
+  }
+  if (r.gmailSendMode === 'read-only' || r.gmailSendMode === 'draft-only' || r.gmailSendMode === 'auto-send') {
+    out.gmailSendMode = r.gmailSendMode;
+  }
+  if (typeof r.gmailSenderFilter === 'string') {
+    out.gmailSenderFilter = r.gmailSenderFilter.trim().slice(0, 200);
+  }
+
+  if (Array.isArray(r.telegramTargetChatIds)) {
+    const chats: Array<{ chatId: string; title: string }> = [];
+    for (const item of r.telegramTargetChatIds.slice(0, 30)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const chatId = typeof obj.chatId === 'string' ? obj.chatId.trim().slice(0, 64) : '';
+      if (!chatId) continue;
+      chats.push({
+        chatId,
+        title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 120) : chatId,
+      });
+    }
+    out.telegramTargetChatIds = chats;
+  }
+  if (typeof r.telegramAllowWorkflowCmd === 'boolean') {
+    out.telegramAllowWorkflowCmd = r.telegramAllowWorkflowCmd;
+  }
+
+  if (typeof r.allowReplyDm === 'boolean') out.allowReplyDm = r.allowReplyDm;
+  if (typeof r.allowReplyComment === 'boolean') out.allowReplyComment = r.allowReplyComment;
+  if (typeof r.allowCommentToDm === 'boolean') out.allowCommentToDm = r.allowCommentToDm;
+  if (typeof r.allowAutoPost === 'boolean') out.allowAutoPost = r.allowAutoPost;
+  if (r.approvalMode === 'inherit' || r.approvalMode === 'auto' || r.approvalMode === 'draft-approval') {
+    out.approvalMode = r.approvalMode;
+  }
+
+  if (typeof r.allowLookupProducts === 'boolean') out.allowLookupProducts = r.allowLookupProducts;
+  if (typeof r.allowLookupOrders === 'boolean') out.allowLookupOrders = r.allowLookupOrders;
+
+  if (r.channelDocAccessMode === 'inherit' || r.channelDocAccessMode === 'selected') {
+    out.channelDocAccessMode = r.channelDocAccessMode;
+  }
+  const channelAllowedDocIds = sanitizeIdList(r.channelAllowedDocIds);
+  if (channelAllowedDocIds) out.channelAllowedDocIds = channelAllowedDocIds;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeConditions(raw: unknown): WorkflowEdgeCondition[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list: WorkflowEdgeCondition[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const type = obj.type;
+    if (type !== 'intent' && type !== 'keyword' && type !== 'event' && type !== 'always') continue;
+    const value = typeof obj.value === 'string' ? obj.value.trim().slice(0, 200) : '';
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().slice(0, 64)
+        : `cond-${list.length + 1}`;
+    list.push({ id, type, value: value || (type === 'always' ? 'Luôn chuyển' : '') });
+  }
+  return list.length > 0 ? list : undefined;
 }
 
 function sanitizeNodes(raw: unknown): WorkflowNode[] {
@@ -36,13 +222,23 @@ function sanitizeNodes(raw: unknown): WorkflowNode[] {
         typeof (n as WorkflowNode).x === 'number' &&
         typeof (n as WorkflowNode).y === 'number'
     )
-    .map((n: WorkflowNode) => ({
-      id: n.id.slice(0, 64),
-      kind: n.kind,
-      refId: n.refId.slice(0, 64),
-      x: Math.max(-2000, Math.min(4000, Math.round(n.x))),
-      y: Math.max(-2000, Math.min(3000, Math.round(n.y))),
-    }));
+    .map((n: WorkflowNode) => {
+      const base: WorkflowNode = {
+        id: n.id.slice(0, 64),
+        kind: n.kind,
+        refId: n.refId.slice(0, 64),
+        x: Math.max(-2000, Math.min(4000, Math.round(n.x))),
+        y: Math.max(-2000, Math.min(3000, Math.round(n.y))),
+      };
+      if (n.kind === 'agent') {
+        const nodeConfig = sanitizeNodeConfig(n.nodeConfig);
+        if (nodeConfig) base.nodeConfig = nodeConfig;
+      } else {
+        const platformConfig = sanitizePlatformConfig(n.platformConfig);
+        if (platformConfig) base.platformConfig = platformConfig;
+      }
+      return base;
+    });
 }
 
 function sanitizeEdges(raw: unknown, nodes: WorkflowNode[]): WorkflowEdge[] {
@@ -60,16 +256,26 @@ function sanitizeEdges(raw: unknown, nodes: WorkflowNode[]): WorkflowEdge[] {
         validIds.has((e as WorkflowEdge).toNodeId) &&
         (e as WorkflowEdge).fromNodeId !== (e as WorkflowEdge).toNodeId
     )
-    .map((e: WorkflowEdge) => ({
-      id: e.id.slice(0, 64),
-      fromNodeId: e.fromNodeId,
-      toNodeId: e.toNodeId,
-      trigger:
-        typeof e.trigger === 'string' && e.trigger.trim()
-          ? e.trigger.trim().slice(0, 120)
-          : 'Chuyển giao tự động',
-      note: typeof e.note === 'string' ? e.note.trim().slice(0, 200) : undefined,
-    }));
+    .map((e: WorkflowEdge) => {
+      const conditions = sanitizeConditions(e.conditions);
+      const priority =
+        typeof e.priority === 'number' && Number.isFinite(e.priority)
+          ? Math.max(1, Math.min(99, Math.round(e.priority)))
+          : undefined;
+      return {
+        id: e.id.slice(0, 64),
+        fromNodeId: e.fromNodeId,
+        toNodeId: e.toNodeId,
+        trigger:
+          typeof e.trigger === 'string' && e.trigger.trim()
+            ? e.trigger.trim().slice(0, 120)
+            : 'Chuyển giao tự động',
+        note: typeof e.note === 'string' ? e.note.trim().slice(0, 200) : undefined,
+        matchMode: e.matchMode === 'all' ? 'all' : e.matchMode === 'any' ? 'any' : undefined,
+        priority,
+        conditions,
+      };
+    });
 }
 
 export async function GET() {

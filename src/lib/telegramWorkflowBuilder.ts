@@ -17,6 +17,10 @@ import {
   sendTelegramMessage,
   type TelegramInlineButton,
 } from '@/lib/telegramApi';
+import {
+  approveAndExecutePendingApproval,
+  rejectPendingApproval,
+} from '@/lib/approvals';
 
 interface TelegramWorkflowDraft {
   id: string;
@@ -489,6 +493,38 @@ export async function handleTelegramCallbackQuery(input: {
       chatId: input.chatId,
       parseMode: 'HTML',
       text: `${nextState ? '🟢 Đã BẬT CHẠY' : '⏸️ Đã TẠM DỪNG'} kịch bản <b>${escapeHtml(tpl.name)}</b>.`,
+    });
+    return;
+  }
+
+  if (prefix === 'app_ok' && targetId) {
+    const res = await approveAndExecutePendingApproval(input.user.id, targetId);
+    await answerTelegramCallbackQuery({
+      botToken: input.botToken,
+      callbackQueryId: input.callbackQueryId,
+      text: res.ok ? 'Đã duyệt & thực thi thật!' : 'Thực thi có lỗi, xem chi tiết trong chat.',
+    });
+    await sendTelegramMessage({
+      botToken: input.botToken,
+      chatId: input.chatId,
+      parseMode: 'HTML',
+      text: `${res.ok ? '✅' : '⚠️'} <b>Kết quả duyệt ${escapeHtml(targetId)}:</b>\n${escapeHtml(res.outcome)}`,
+    });
+    return;
+  }
+
+  if (prefix === 'app_no' && targetId) {
+    const rej = await rejectPendingApproval(input.user.id, targetId);
+    await answerTelegramCallbackQuery({
+      botToken: input.botToken,
+      callbackQueryId: input.callbackQueryId,
+      text: rej ? 'Đã từ chối thao tác!' : 'Yêu cầu đã được xử lý trước đó.',
+    });
+    await sendTelegramMessage({
+      botToken: input.botToken,
+      chatId: input.chatId,
+      parseMode: 'HTML',
+      text: `❌ Đã từ chối yêu cầu duyệt <b>${escapeHtml(targetId)}</b>.`,
     });
   }
 }

@@ -14,6 +14,7 @@ import {
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
+import { createPendingApproval } from '@/lib/approvals';
 
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const secrets = [
@@ -161,6 +162,7 @@ export async function POST(request: Request) {
               connection: conn,
               incomingText: text,
               isComment: false,
+              targetRecipientId: senderId,
               templateOverride: activeTemplate,
               dryRun: draftOnly,
             });
@@ -170,11 +172,25 @@ export async function POST(request: Request) {
               tokensEstimated: 0,
             };
 
-            if (draftOnly) {
+            if (draftOnly || orch.effectiveApprovalMode === 'draft-approval') {
+              await createPendingApproval({
+                userId: user.id,
+                kind: 'draft_reply',
+                title: `Nháp trả lời Instagram DM (${conn.accountLabel})`,
+                summary: `Khách: ${formatLogText(text)}\n\nAI đề xuất:\n${aiReply.text}`,
+                agentId: orch.finalAgentId || primaryAgentId || 'AG-01',
+                agentTitle: orch.finalAgentTitle,
+                connectionId: conn.id,
+                connectionLabel: conn.accountLabel,
+                platformFamily: 'instagram',
+                replyText: aiReply.text,
+                targetRecipientId: senderId,
+                templateId: activeTemplate?.id,
+              });
               await recordSocialAutomationEvent({
                 userId: user.id,
                 connectionId: conn.id,
-                agentId: primaryAgentId,
+                agentId: orch.finalAgentId || primaryAgentId,
                 platformName: conn.accountLabel,
                 kind: 'messenger_reply',
                 incomingText: formatLogText(text),
@@ -438,6 +454,7 @@ export async function POST(request: Request) {
             connection: conn,
             incomingText: text,
             isComment: false,
+            targetRecipientId: senderId,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
           });
@@ -447,11 +464,25 @@ export async function POST(request: Request) {
             tokensEstimated: 0,
           };
 
-          if (draftOnly) {
+          if (draftOnly || orch.effectiveApprovalMode === 'draft-approval') {
+            await createPendingApproval({
+              userId: user.id,
+              kind: 'draft_reply',
+              title: `Nháp trả lời Messenger (${conn.accountLabel})`,
+              summary: `Khách: ${formatLogText(text)}\n\nAI đề xuất:\n${aiReply.text}`,
+              agentId: orch.finalAgentId || primaryAgentId || 'AG-01',
+              agentTitle: orch.finalAgentTitle,
+              connectionId: conn.id,
+              connectionLabel: conn.accountLabel,
+              platformFamily: 'facebook',
+              replyText: aiReply.text,
+              targetRecipientId: senderId,
+              templateId: activeTemplate?.id,
+            });
             await recordSocialAutomationEvent({
               userId: user.id,
               connectionId: conn.id,
-              agentId: primaryAgentId,
+              agentId: orch.finalAgentId || primaryAgentId,
               platformName: conn.accountLabel,
               kind: 'messenger_reply',
               incomingText: formatLogText(text),
@@ -542,6 +573,7 @@ export async function POST(request: Request) {
             connection: conn,
             incomingText: commentText,
             isComment: true,
+            targetCommentId: commentId,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
           });
@@ -551,11 +583,25 @@ export async function POST(request: Request) {
             tokensEstimated: 0,
           };
 
-          if (draftOnly) {
+          if (draftOnly || orch.effectiveApprovalMode === 'draft-approval') {
+            await createPendingApproval({
+              userId: user.id,
+              kind: 'draft_reply',
+              title: `Nháp trả lời bình luận (${conn.accountLabel})`,
+              summary: `Bình luận: ${formatLogText(commentText)}\n\nAI đề xuất:\n${aiReply.text}`,
+              agentId: orch.finalAgentId || primaryAgentId || 'AG-01',
+              agentTitle: orch.finalAgentTitle,
+              connectionId: conn.id,
+              connectionLabel: conn.accountLabel,
+              platformFamily: 'facebook',
+              replyText: aiReply.text,
+              targetCommentId: commentId,
+              templateId: activeTemplate?.id,
+            });
             await recordSocialAutomationEvent({
               userId: user.id,
               connectionId: conn.id,
-              agentId: primaryAgentId,
+              agentId: orch.finalAgentId || primaryAgentId,
               platformName: conn.accountLabel,
               kind: 'comment_reply',
               incomingText: formatLogText(commentText),

@@ -67,6 +67,54 @@ export interface WorkflowAgentNodeConfig {
   extraInstruction?: string;
 }
 
+export interface AllowedSpreadsheetRule {
+  spreadsheetId: string;
+  spreadsheetName: string;
+  sheetTitle?: string;
+  access: 'read' | 'read-write';
+}
+
+export interface AllowedDriveResourceRule {
+  fileId: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+}
+
+export interface WorkflowPlatformNodeConfig {
+  // Google Sheets: chỉ cho AI can thiệp đúng các file/tab này
+  sheetsAccessMode?: 'all' | 'selected';
+  allowedSpreadsheets?: AllowedSpreadsheetRule[];
+
+  // Google Drive: chỉ cho AI tìm & đọc đúng các thư mục / file PDF / Catalog này
+  driveAccessMode?: 'all' | 'selected';
+  allowedDriveFiles?: AllowedDriveResourceRule[];
+
+  // Gmail: giới hạn thư mục đọc, lọc người gửi, và quyền gửi thư
+  gmailAllowedFolders?: ('INBOX' | 'STARRED' | 'SENT' | 'ALL')[];
+  gmailSendMode?: 'read-only' | 'draft-only' | 'auto-send';
+  gmailSenderFilter?: string;
+
+  // Telegram: chọn đúng Chat ID / Group ID đích để nhận đơn & thẻ duyệt
+  telegramTargetChatIds?: Array<{ chatId: string; title: string }>;
+  telegramAllowWorkflowCmd?: boolean;
+
+  // Facebook / Instagram / Zalo: override quyền tương tác ngay trong Template này
+  allowReplyDm?: boolean;
+  allowReplyComment?: boolean;
+  allowCommentToDm?: boolean;
+  allowAutoPost?: boolean;
+  approvalMode?: 'inherit' | 'auto' | 'draft-approval';
+
+  // TikTok Shop: quyền tra sản phẩm & đơn hàng
+  allowLookupProducts?: boolean;
+  allowLookupOrders?: boolean;
+
+  // Tài liệu SOP riêng cho kênh này trong Template
+  channelDocAccessMode?: 'inherit' | 'selected';
+  channelAllowedDocIds?: string[];
+}
+
 export interface WorkflowEdgeCondition {
   id: string;
   type: 'intent' | 'keyword' | 'event' | 'always';

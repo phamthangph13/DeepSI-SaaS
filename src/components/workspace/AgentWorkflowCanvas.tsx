@@ -41,10 +41,12 @@ import {
   type TemplateScopePayload,
 } from '@/components/workspace/TemplateScopeModal';
 import { WorkflowNodeInspector } from '@/components/workspace/WorkflowNodeInspector';
+import { WorkflowPlatformNodeInspector } from '@/components/workspace/WorkflowPlatformNodeInspector';
 import { WorkflowConditionEditor } from '@/components/workspace/WorkflowConditionEditor';
+import { detectPlatformFamily } from '@/lib/governance';
 
-const NODE_W = 212;
-const NODE_H = 88;
+const NODE_W = 220;
+const NODE_H = 100;
 
 const STARTER_BLUEPRINTS = [
   {
@@ -247,14 +249,32 @@ export function AgentWorkflowCanvas({
 
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [isDirty, setIsDirty] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const initialLoadedRef = useRef(false);
+
+  const syncTemplateUrl = useCallback((tplId: string) => {
+    if (typeof window === 'undefined' || !tplId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('template') !== tplId) {
+      url.searchParams.set('template', tplId);
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, []);
 
   const triggerFit = useCallback(() => {
     setFitVersion((v) => v + 1);
   }, []);
 
   const selectTemplateIntoEditor = useCallback(
-    (tpl: AgentWorkflowTemplate) => {
+    (tpl: AgentWorkflowTemplate, skipConfirm = false) => {
+      if (!skipConfirm && isDirty) {
+        const ok = window.confirm(
+          'Template hiện tại có thay đổi chưa lưu. Chuyển template sẽ mất thay đổi chưa lưu. Tiếp tục?'
+        );
+        if (!ok) return;
+      }
       setActiveTemplateId(tpl.id);
       setTemplateName(tpl.name);
       setTemplateDesc(tpl.description || '');
@@ -265,11 +285,26 @@ export function AgentWorkflowCanvas({
       setAllowedDocIds(tpl.allowedDocIds ?? []);
       setOperatingSchedule(tpl.operatingSchedule || '24-7');
       setSelectedEdgeId(null);
+      setSelectedNodeId(null);
       setConnectingFromId(null);
+      setIsDirty(false);
+      setSaveError('');
+      syncTemplateUrl(tpl.id);
       triggerFit();
     },
-    [triggerFit]
+    [isDirty, syncTemplateUrl, triggerFit]
   );
+
+  // Warn browser reload / tab close when unsaved edits exist
+  useEffect(() => {
+    if (!isDirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isDirty]);
 
   // Auto-fit nodes cleanly in viewport
   useEffect(() => {
@@ -306,44 +341,62 @@ export function AgentWorkflowCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitVersion]);
 
-  // Load user's saved workflow templates
+  // Load user's saved workflow templates ONCE on mount (never reset unsaved edits on parent re-renders)
   useEffect(() => {
+    if (initialLoadedRef.current) return;
+    initialLoadedRef.current = true;
     let active = true;
     (async () => {
-      const res = await fetch('/api/workspace/workflows');
-      if (!active) return;
-      if (res.ok) {
-        const data = await res.json();
-        const list = (data.templates ?? []) as AgentWorkflowTemplate[];
-        setTemplates(list);
+      try {
+        const res = await fetch('/api/workspace/workflows');
+        if (!active) return;
+        if (res.ok) {
+          const data = await res.json();
+          const list = (data.templates ?? []) as AgentWorkflowTemplate[];
+          setTemplates(list);
 
-        const requestedId =
-          typeof window !== 'undefined'
-            ? new URLSearchParams(window.location.search).get('template')
-            : null;
+          const requestedId =
+            typeof window !== 'undefined'
+              ? new URLSearchParams(window.location.search).get('template')
+              : null;
 
-        if (list.length > 0) {
-          const target = list.find((t) => t.id === requestedId) || list[0];
-          selectTemplateIntoEditor(target);
-        } else if (agents.length > 0) {
-          // Prepare an initial unsaved draft on canvas
-          const draft = buildBlueprintGraph('sales-night', connections, agents);
-          setNodes(draft.nodes);
-          setEdges(draft.edges);
-          setTemplateName('Kịch bản bán hàng ca đêm');
-          triggerFit();
+          if (list.length > 0) {
+            const target = list.find((t) => t.id === requestedId) || list[0];
+            setActiveTemplateId(target.id);
+            setTemplateName(target.name);
+            setTemplateDesc(target.description || '');
+            setNodes(target.nodes ?? []);
+            setEdges(target.edges ?? []);
+            setTargetConnectionIds(target.targetConnectionIds ?? []);
+            setDocScopeMode(target.docScopeMode === 'selected' ? 'selected' : 'all-active');
+            setAllowedDocIds(target.allowedDocIds ?? []);
+            setOperatingSchedule(target.operatingSchedule || '24-7');
+            setIsDirty(false);
+            syncTemplateUrl(target.id);
+            triggerFit();
+          } else if (agents.length > 0) {
+            const draft = buildBlueprintGraph('sales-night', connections, agents);
+            setNodes(draft.nodes);
+            setEdges(draft.edges);
+            setTemplateName('Kịch bản bán hàng ca đêm');
+            setIsDirty(true);
+            triggerFit();
+          }
         }
+      } finally {
+        if (active) setLoaded(true);
       }
-      setLoaded(true);
     })();
     return () => {
       active = false;
     };
-  }, [connections, agents, selectTemplateIntoEditor, triggerFit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSaveTemplate = async (overrideScope?: TemplateScopePayload) => {
     setSaving(true);
     setNotice('');
+    setSaveError('');
     try {
       const scope = overrideScope ?? {
         targetConnectionIds,
@@ -363,17 +416,25 @@ export function AgentWorkflowCanvas({
           ...scope,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.template) {
         const saved = data.template as AgentWorkflowTemplate;
         setActiveTemplateId(saved.id);
+        setNodes(saved.nodes ?? []);
+        setEdges(saved.edges ?? []);
         setTemplates((prev) => {
           const exists = prev.some((t) => t.id === saved.id);
           return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
         });
-        setNotice(`Đã lưu "${saved.name}"! Sang mục 4 để bật chạy.`);
-        setTimeout(() => setNotice(''), 3000);
+        setIsDirty(false);
+        syncTemplateUrl(saved.id);
+        setNotice(`Đã lưu trọn vẹn "${saved.name}" (Node + Nền tảng + Điều kiện)!`);
+        setTimeout(() => setNotice(''), 3500);
+      } else {
+        setSaveError(data.error || `Lưu thất bại (HTTP ${res.status}). Vui lòng thử lại.`);
       }
+    } catch {
+      setSaveError('Lỗi mạng khi lưu template. Kiểm tra kết nối và bấm Lưu lại.');
     } finally {
       setSaving(false);
     }
@@ -403,7 +464,7 @@ export function AgentWorkflowCanvas({
         const data = await res.json();
         const created = data.template as AgentWorkflowTemplate;
         setTemplates((prev) => [created, ...prev]);
-        selectTemplateIntoEditor(created);
+        selectTemplateIntoEditor(created, true);
         setNewTplName('');
         setNewTplDesc('');
         setShowCreateModal(false);
@@ -425,13 +486,14 @@ export function AgentWorkflowCanvas({
       const remaining = templates.filter((t) => t.id !== activeTemplateId);
       setTemplates(remaining);
       if (remaining.length > 0) {
-        selectTemplateIntoEditor(remaining[0]);
+        selectTemplateIntoEditor(remaining[0], true);
       } else {
         setActiveTemplateId('');
         setTemplateName('Template sơ đồ mới');
         setTemplateDesc('');
         setNodes([]);
         setEdges([]);
+        setIsDirty(false);
       }
       setNotice('Đã xóa template.');
       setTimeout(() => setNotice(''), 2000);
@@ -443,13 +505,16 @@ export function AgentWorkflowCanvas({
     setNodes(graph.nodes);
     setEdges(graph.edges);
     setSelectedEdgeId(null);
+    setSelectedNodeId(null);
     setConnectingFromId(null);
+    setIsDirty(true);
     triggerFit();
   };
 
   const handleAutoLayout = () => {
     const laidOut = computeAutoLayout(nodes, edges);
     setNodes(laidOut);
+    setIsDirty(true);
     triggerFit();
   };
 
@@ -468,6 +533,7 @@ export function AgentWorkflowCanvas({
     ];
     const laidOut = computeAutoLayout(next, edges);
     setNodes(laidOut);
+    setIsDirty(true);
     if (kind === 'platform') {
       const matchedConn = connections.find((c) => c.id === refId);
       if (matchedConn) {
@@ -483,6 +549,8 @@ export function AgentWorkflowCanvas({
     setNodes((prev) => prev.filter((n) => n.id !== nodeId));
     setEdges((prev) => prev.filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId));
     if (connectingFromId === nodeId) setConnectingFromId(null);
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    setIsDirty(true);
   };
 
   const handleConnectTarget = (targetNodeId: string) => {
@@ -503,6 +571,7 @@ export function AgentWorkflowCanvas({
       };
       setEdges((prev) => [...prev, newEdge]);
       setSelectedEdgeId(newEdge.id);
+      setIsDirty(true);
     }
     setConnectingFromId(null);
   };
@@ -518,6 +587,7 @@ export function AgentWorkflowCanvas({
             : n
         )
       );
+      setIsDirty(true);
       return;
     }
     if (panning) {
@@ -591,7 +661,10 @@ export function AgentWorkflowCanvas({
           <input
             type="text"
             value={templateName}
-            onChange={(e) => setTemplateName(e.target.value)}
+            onChange={(e) => {
+              setTemplateName(e.target.value);
+              setIsDirty(true);
+            }}
             placeholder="Đặt tên template..."
             className="hidden lg:block w-44 rounded-md border border-[#E2E8F0] focus:border-[#0284C7] focus:outline-none bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A]"
           />
@@ -668,10 +741,14 @@ export function AgentWorkflowCanvas({
             type="button"
             disabled={saving}
             onClick={() => handleSaveTemplate()}
-            className="inline-flex items-center gap-1 rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+              isDirty
+                ? 'bg-[#D97706] hover:bg-[#B45309] text-white'
+                : 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
+            }`}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Đang lưu...' : 'Lưu'}
+            {saving ? 'Đang lưu...' : isDirty ? 'Lưu thay đổi*' : 'Đã lưu'}
           </button>
 
           <Link
@@ -941,13 +1018,28 @@ export function AgentWorkflowCanvas({
             </div>
           )}
 
-          {/* Top-Center Floating Notification / Connecting Prompt */}
-          {(notice || connectingFromId) && (
+          {/* Top-Center Floating Notification / Error / Connecting Prompt */}
+          {(saveError || notice || connectingFromId) && (
             <div
               data-canvas-ui
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border border-[#0284C7] bg-white px-4 py-1.5 text-xs font-semibold text-[#0369A1]"
+              className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border bg-white px-4 py-1.5 text-xs font-semibold ${
+                saveError
+                  ? 'border-[#DC2626] text-[#DC2626]'
+                  : 'border-[#0284C7] text-[#0369A1]'
+              }`}
             >
-              {connectingFromId ? (
+              {saveError ? (
+                <>
+                  <span>{saveError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSaveError('')}
+                    className="ml-1 rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[10px] text-[#DC2626] cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </>
+              ) : connectingFromId ? (
                 <>
                   <Link2 className="h-3.5 w-3.5 text-[#0284C7]" />
                   <span>Bấm vào Nhân sự AI đích để nối luồng</span>
@@ -1130,6 +1222,7 @@ export function AgentWorkflowCanvas({
                                   n.id === node.id ? { ...n, refId: nextConnId } : n
                                 )
                               );
+                              setIsDirty(true);
                               setTargetConnectionIds((prev) =>
                                 Array.from(
                                   new Set([
@@ -1166,6 +1259,67 @@ export function AgentWorkflowCanvas({
                     </button>
                   </div>
 
+                  {/* Compact Configuration Summary Badges */}
+                  {(() => {
+                    const badges: string[] = [];
+                    if (isPlatform && node.platformConfig) {
+                      const p = node.platformConfig;
+                      const fam = detectPlatformFamily(conn?.platformName || node.refId);
+                      if (fam === 'google-sheets' || fam === 'google-mail') {
+                        if (p.allowedSpreadsheets && p.allowedSpreadsheets.length > 0) {
+                          badges.push(`Sheets: ${p.allowedSpreadsheets.length} file`);
+                        }
+                        if (p.allowedDriveFiles && p.allowedDriveFiles.length > 0) {
+                          badges.push(`Drive: ${p.allowedDriveFiles.length} tệp`);
+                        }
+                        if (p.gmailSendMode) {
+                          badges.push(
+                            p.gmailSendMode === 'auto-send'
+                              ? 'Mail: Tự gửi'
+                              : p.gmailSendMode === 'read-only'
+                                ? 'Mail: Chỉ đọc'
+                                : 'Mail: Nháp'
+                          );
+                        }
+                      } else if (fam === 'telegram') {
+                        if (p.telegramTargetChatIds && p.telegramTargetChatIds.length > 0) {
+                          badges.push(`TG: ${p.telegramTargetChatIds.length} nhóm`);
+                        }
+                      } else {
+                        if (p.approvalMode === 'draft-approval') badges.push('Duyệt nháp');
+                        if (p.allowReplyComment === false) badges.push('Tắt Cmt');
+                        if (p.allowAutoPost === false) badges.push('Tắt Đăng bài');
+                      }
+                      if (p.channelDocAccessMode === 'selected') {
+                        badges.push(`${p.channelAllowedDocIds?.length || 0} SOP`);
+                      }
+                    } else if (!isPlatform && node.nodeConfig) {
+                      const c = node.nodeConfig;
+                      if (c.customProfileDocIds && c.customProfileDocIds.length > 0) {
+                        badges.push(`${c.customProfileDocIds.length} .md`);
+                      }
+                      if (c.deniedDocIds && c.deniedDocIds.length > 0) {
+                        badges.push(`Chặn ${c.deniedDocIds.length} SOP`);
+                      }
+                      if (c.enabledToolKeys && c.enabledToolKeys.length > 0) {
+                        badges.push(`${c.enabledToolKeys.length} Tools`);
+                      }
+                    }
+                    if (badges.length === 0) return null;
+                    return (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {badges.slice(0, 3).map((b) => (
+                          <span
+                            key={b}
+                            className="rounded bg-[#F1F5F9] border border-[#E2E8F0] px-1.5 py-0.5 text-[9px] font-semibold text-[#334155] truncate max-w-[100px]"
+                          >
+                            {b}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
                   <div className="mt-1.5 pt-1 border-t border-[#E2E8F0] flex items-center justify-between">
                     {canBeTarget ? (
                       <button
@@ -1177,26 +1331,26 @@ export function AgentWorkflowCanvas({
                       </button>
                     ) : (
                       <>
-                        {!isPlatform ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedEdgeId(null);
-                              setSelectedNodeId(selectedNodeId === node.id ? null : node.id);
-                            }}
-                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
-                              selectedNodeId === node.id
-                                ? 'bg-[#0284C7] text-white'
-                                : 'bg-[#F8FAFC] text-[#0369A1] border border-[#CBD5E1] hover:border-[#0284C7]'
-                            }`}
-                            title="Cấu hình Custom .md, Tài liệu Cho phép/Cấm xem, 36 Tools & Quyền kênh cho Node này"
-                          >
-                            <SlidersHorizontal className="h-2.5 w-2.5" />
-                            Cấu hình
-                          </button>
-                        ) : (
-                          <span className="text-[9px] text-[#94A3B8]">Kéo thả</span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedEdgeId(null);
+                            setSelectedNodeId(selectedNodeId === node.id ? null : node.id);
+                          }}
+                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                            selectedNodeId === node.id
+                              ? 'bg-[#0284C7] text-white'
+                              : 'bg-[#F8FAFC] text-[#0369A1] border border-[#CBD5E1] hover:border-[#0284C7]'
+                          }`}
+                          title={
+                            isPlatform
+                              ? 'Cấu hình File Google Sheets / Drive / Gmail / Group Telegram & Quyền Kênh cho Node này'
+                              : 'Cấu hình Custom .md, Tài liệu Cho phép/Cấm xem, 36 Tools & Quyền kênh cho Node này'
+                          }
+                        >
+                          <SlidersHorizontal className="h-2.5 w-2.5" />
+                          Cấu hình
+                        </button>
                         <button
                           type="button"
                           onClick={() => setConnectingFromId(isSource ? null : node.id)}
@@ -1244,22 +1398,47 @@ export function AgentWorkflowCanvas({
                 edge={selectedEdge}
                 fromLabel={resolveLabel(selectedEdge.fromNodeId)}
                 toLabel={resolveLabel(selectedEdge.toNodeId)}
-                onChangeEdge={(updated) =>
-                  setEdges((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
-                }
+                onChangeEdge={(updated) => {
+                  setEdges((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+                  setIsDirty(true);
+                }}
                 onDelete={() => {
                   setEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
                   setSelectedEdgeId(null);
+                  setIsDirty(true);
                 }}
                 onClose={() => setSelectedEdgeId(null)}
               />
             );
           })()}
 
-          {/* Slide-over Per-Node Inspector (Custom .md + Allow/Deny Docs + 36 Tools + Channel Access) */}
+          {/* Slide-over Per-Node Inspector (Agent Node OR Platform Node) */}
           {selectedNodeId && (() => {
-            const inspectedNode = nodes.find((n) => n.id === selectedNodeId && n.kind === 'agent');
+            const inspectedNode = nodes.find((n) => n.id === selectedNodeId);
             if (!inspectedNode) return null;
+
+            if (inspectedNode.kind === 'platform') {
+              const inspectedConn = connections.find(
+                (c) => c.id === inspectedNode.refId || c.platformId === inspectedNode.refId
+              );
+              return (
+                <WorkflowPlatformNodeInspector
+                  node={inspectedNode}
+                  connection={inspectedConn}
+                  knowledgeDocs={allKnowledgeDocs}
+                  onChangePlatformConfig={(nextPlatformCfg) => {
+                    setNodes((prev) =>
+                      prev.map((n) =>
+                        n.id === inspectedNode.id ? { ...n, platformConfig: nextPlatformCfg } : n
+                      )
+                    );
+                    setIsDirty(true);
+                  }}
+                  onClose={() => setSelectedNodeId(null)}
+                />
+              );
+            }
+
             const inspectedAgent = agents.find((a) => a.id === inspectedNode.refId);
             return (
               <WorkflowNodeInspector
@@ -1267,13 +1446,14 @@ export function AgentWorkflowCanvas({
                 agent={inspectedAgent}
                 connections={connections}
                 knowledgeDocs={allKnowledgeDocs}
-                onChangeConfig={(nextCfg) =>
+                onChangeConfig={(nextCfg) => {
                   setNodes((prev) =>
                     prev.map((n) =>
                       n.id === inspectedNode.id ? { ...n, nodeConfig: nextCfg } : n
                     )
-                  )
-                }
+                  );
+                  setIsDirty(true);
+                }}
                 onQuickCreateCustomDoc={async (title, content, agentId) => {
                   const res = await fetch('/api/workspace/state', {
                     method: 'PATCH',

@@ -782,10 +782,10 @@ export default function PlatformManagePage() {
               </div>
             )}
 
-            {/* Privacy & Retention */}
+            {/* Privacy & Export */}
             <div className="pt-3 border-t border-[#E2E8F0] space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                Bảo mật dữ liệu &amp; Lưu trữ log
+                Bảo mật dữ liệu &amp; Xuất log
               </h4>
               <label className="flex items-center justify-between gap-3 text-xs text-[#0F172A] cursor-pointer">
                 <span>Ẩn số điện thoại &amp; CCCD (PII) trong nhật ký hoạt động</span>
@@ -798,33 +798,13 @@ export default function PlatformManagePage() {
                   className="h-4 w-4 accent-[#0284C7]"
                 />
               </label>
-              <label className="flex items-center justify-between gap-3 text-xs text-[#0F172A] cursor-pointer">
-                <span>Tự động trích xuất khách hàng tiềm năng vào sổ CRM</span>
-                <input
-                  type="checkbox"
-                  checked={dataPolicy.autoCaptureCrm}
-                  onChange={(e) =>
-                    setDataPolicy((p) => ({ ...p, autoCaptureCrm: e.target.checked }))
-                  }
-                  className="h-4 w-4 accent-[#0284C7]"
-                />
-              </label>
-              <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-[#334155]">Thời hạn lưu lịch sử kênh:</span>
-                <select
-                  value={dataPolicy.retentionDays}
-                  onChange={(e) =>
-                    setDataPolicy((p) => ({
-                      ...p,
-                      retentionDays: Number(e.target.value) as 30 | 90 | 365,
-                    }))
-                  }
-                  className="rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs"
-                >
-                  <option value={30}>30 ngày</option>
-                  <option value={90}>90 ngày</option>
-                  <option value={365}>365 ngày</option>
-                </select>
+              <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-3 text-[11px] text-[#0369A1]">
+                Muốn tự động đẩy đơn hàng &amp; khách hàng tiềm năng vào bảng tính CRM? Kéo thêm
+                khối <strong>Google Sheets</strong> vào sơ đồ tại{' '}
+                <Link href="/workspace/phoi-hop" className="font-bold underline">
+                  Bước 3 · Phối hợp Nhân sự AI
+                </Link>{' '}
+                và chọn đích danh file Sheet cần ghi!
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button

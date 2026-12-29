@@ -15,6 +15,7 @@ import {
   type OperatingSchedule,
   type PlatformDataPolicy,
   type WorkflowAgentNodeConfig,
+  type WorkflowPlatformNodeConfig,
   type WorkflowEdgeCondition,
 } from '@/lib/governance';
 
@@ -68,6 +69,7 @@ export interface WorkflowNode {
   x: number;
   y: number;
   nodeConfig?: WorkflowAgentNodeConfig;
+  platformConfig?: WorkflowPlatformNodeConfig;
 }
 
 export interface WorkflowEdge {
