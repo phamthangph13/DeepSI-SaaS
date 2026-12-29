@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
-  findActiveTemplateForConnection,
   getAgentPolicy,
-  getStoredConnectionWithTokens,
   listAgentRoles,
   recordSocialAutomationEvent,
+  resolveWebhookConnection,
 } from '@/lib/cmsStore';
 import {
   isWithinOperatingSchedule,
@@ -79,7 +78,8 @@ export async function POST(request: Request) {
         const igAccountId = String(entry.id || '');
         if (!igAccountId) continue;
 
-        const conn = await getStoredConnectionWithTokens({ providerAccountId: igAccountId });
+        const resolvedIg = await resolveWebhookConnection(igAccountId);
+        const conn = resolvedIg?.connection || null;
         if (!conn || conn.status !== 'connected') continue;
 
         const tokens = decryptTokenPayload(conn.encryptedTokens);
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
           continue;
         }
 
-        const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+        const activeTemplate = resolvedIg?.activeTemplate || null;
         const igPlatformCfg = activeTemplate?.nodes.find(
           (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
         )?.platformConfig;
@@ -393,7 +393,8 @@ export async function POST(request: Request) {
       const pageId = String(entry.id || '');
       if (!pageId) continue;
 
-      const conn = await getStoredConnectionWithTokens({ providerAccountId: pageId });
+      const resolvedFb = await resolveWebhookConnection(pageId);
+      const conn = resolvedFb?.connection || null;
       if (!conn || conn.status !== 'connected') continue;
 
       const tokens = decryptTokenPayload(conn.encryptedTokens);
@@ -423,7 +424,7 @@ export async function POST(request: Request) {
       }
 
       // 1. Check if a running Workflow Template is explicitly scoped to this Fanpage connection!
-      const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+      const activeTemplate = resolvedFb?.activeTemplate || null;
       const fbPlatformCfg = activeTemplate?.nodes.find(
         (n) => n.kind === 'platform' && (n.refId === conn.id || n.refId === conn.platformId)
       )?.platformConfig;

@@ -136,8 +136,23 @@ export default function WorkspaceRunTemplatesPage() {
 
   const setRunning = async (ids: string[], isRunning: boolean, key: string) => {
     if (ids.length === 0) return;
+    if (isRunning) {
+      const missingChannels = templates.filter(
+        (t) =>
+          ids.includes(t.id) &&
+          (t.targetConnectionIds?.length ?? 0) === 0 &&
+          !t.nodes.some((n) => n.kind === 'platform')
+      );
+      if (missingChannels.length > 0) {
+        setErrorMsg(
+          `Template "${missingChannels[0].name}" chưa gắn kênh (Fanpage / Zalo / Telegram) nào! Hãy bấm "Phạm vi" hoặc "Sửa sơ đồ" để kéo kênh vào trước khi bật chạy.`
+        );
+        return;
+      }
+    }
     setBusyKey(key);
     setNotice('');
+    setErrorMsg('');
     try {
       const res = await fetch('/api/workspace/workflows', {
         method: 'PATCH',

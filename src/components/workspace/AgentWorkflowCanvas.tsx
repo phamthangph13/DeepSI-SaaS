@@ -398,11 +398,22 @@ export function AgentWorkflowCanvas({
     setNotice('');
     setSaveError('');
     try {
-      const scope = overrideScope ?? {
+      const canvasPlatformConnIds = nodes
+        .filter((n) => n.kind === 'platform')
+        .map((n) => connections.find((c) => c.id === n.refId || c.platformId === n.refId)?.id)
+        .filter((id): id is string => Boolean(id));
+      const baseScope = overrideScope ?? {
         targetConnectionIds,
         docScopeMode,
         allowedDocIds,
         operatingSchedule,
+      };
+      const mergedTargetConnectionIds = overrideScope
+        ? overrideScope.targetConnectionIds
+        : Array.from(new Set([...baseScope.targetConnectionIds, ...canvasPlatformConnIds]));
+      const scope = {
+        ...baseScope,
+        targetConnectionIds: mergedTargetConnectionIds,
       };
       const res = await fetch('/api/workspace/workflows', {
         method: 'PUT',

@@ -450,11 +450,45 @@ export async function getStoredConnectionWithTokens(input: {
   if (input.userId) query.userId = input.userId;
   if (input.connectionId) query.id = input.connectionId;
   if (input.providerAccountId) query.providerAccountId = input.providerAccountId;
-  const doc = await db.collection<StoredPlatformConnection>('platform_connections').findOne(query);
-  if (!doc) return null;
-  const { _id: _omit, ...rest } = doc as StoredPlatformConnection & { _id?: unknown };
-  void _omit;
-  return rest;
+  const docs = await db
+    .collection<StoredPlatformConnection>('platform_connections')
+    .find(query)
+    .sort({ updatedAt: -1 })
+    .limit(1)
+    .toArray();
+  return docs[0] ? stripMongoId(docs[0]) : null;
+}
+
+/**
+ * Resolves the authoritative connection for an incoming external webhook (e.g. Facebook Page ID,
+ * Instagram Account ID, Zalo OA ID) even when multiple workspace accounts linked the same asset.
+ * Priority: (1) connected record that has a RUNNING Workflow Template, (2) most recently updated connected record.
+ */
+export async function resolveWebhookConnection(
+  providerAccountId: string
+): Promise<{
+  connection: StoredPlatformConnection;
+  activeTemplate: AgentWorkflowTemplate | null;
+} | null> {
+  const db = await getDb();
+  const candidates = await db
+    .collection<StoredPlatformConnection>('platform_connections')
+    .find({ providerAccountId, status: 'connected' })
+    .sort({ updatedAt: -1 })
+    .limit(10)
+    .toArray();
+
+  if (candidates.length === 0) return null;
+
+  for (const raw of candidates) {
+    const conn = stripMongoId(raw);
+    const tpl = await findActiveTemplateForConnection(conn.userId, conn.id);
+    if (tpl) {
+      return { connection: conn, activeTemplate: tpl };
+    }
+  }
+
+  return { connection: stripMongoId(candidates[0]), activeTemplate: null };
 }
 
 export interface SocialAutomationEvent {

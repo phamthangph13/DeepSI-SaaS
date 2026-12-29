@@ -1,9 +1,8 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
-  findActiveTemplateForConnection,
-  getStoredConnectionWithTokens,
   recordSocialAutomationEvent,
+  resolveWebhookConnection,
 } from '@/lib/cmsStore';
 import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
@@ -89,7 +88,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const conn = await getStoredConnectionWithTokens({ providerAccountId: oaId });
+    const resolvedZalo = await resolveWebhookConnection(oaId);
+    const conn = resolvedZalo?.connection || null;
     if (!conn || conn.status !== 'connected' || !conn.encryptedTokens) {
       return NextResponse.json({ ok: true, skipped: 'no_connection' }, { status: 200 });
     }
@@ -126,7 +126,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, blocked: 'auto_reply_dm_disabled' }, { status: 200 });
     }
 
-    const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+    const activeTemplate = resolvedZalo?.activeTemplate || null;
     if (!activeTemplate) {
       await recordSocialAutomationEvent({
         userId: user.id,
