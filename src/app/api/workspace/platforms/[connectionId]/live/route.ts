@@ -9,6 +9,7 @@ import { detectPlatformFamily } from '@/lib/governance';
 import { decryptTokenPayload, encryptTokenPayload } from '@/lib/platformOAuth';
 import { generateCustomerReply } from '@/lib/aiEngine';
 import { getDb } from '@/lib/mongodb';
+import { callTikTokShopApi, fetchTikTokAuthorizedShops } from '@/lib/tiktokShopApi';
 
 interface MediaAttachment {
   id: string;
@@ -1088,15 +1089,224 @@ export async function GET(
     }
   }
 
-  // ==================== 4. TIKTOK SHOP / SHOPEE / ZALO / WEBSITE ====================
+  // ==================== 4. TIKTOK SHOP OPEN API V2 ====================
+  if (family === 'tiktok-shop') {
+    const accessToken = typeof tokens.accessToken === 'string' ? tokens.accessToken : '';
+    let shopCipher = typeof tokens.shopCipher === 'string' ? tokens.shopCipher : '';
+
+    if (!accessToken) {
+      return NextResponse.json({
+        ok: true,
+        family,
+        needsReconnect: true,
+        notice:
+          'Gian hàng TikTok Shop này chưa có Seller OAuth Token. Bấm "Cấp quyền lại" để đồng bộ đơn hàng, sản phẩm & tồn kho trực tiếp.',
+        tiktokOrders: [],
+        tiktokProducts: [],
+      });
+    }
+
+    // Backfill shopCipher automatically if connected before shopCipher caching was added
+    if (!shopCipher) {
+      const shops = await fetchTikTokAuthorizedShops(accessToken);
+      const matched =
+        shops.find((s) => s.id === conn.providerAccountId) || shops[0];
+      if (matched?.cipher) {
+        shopCipher = matched.cipher;
+        tokens.shopCipher = matched.cipher;
+        tokens.shopId = matched.id;
+        tokens.region = matched.region;
+        const db = await getDb();
+        await db.collection('platform_connections').updateOne(
+          { id: conn.id },
+          {
+            $set: {
+              encryptedTokens: encryptTokenPayload(tokens),
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        );
+      }
+    }
+
+    if (!shopCipher) {
+      return NextResponse.json({
+        ok: true,
+        family,
+        needsReconnect: true,
+        apiError:
+          'Không lấy được shop_cipher từ TikTok Shop (gian hàng chưa hoàn tất ủy quyền hoặc token đã thu hồi). Bấm "Cấp quyền lại".',
+        tiktokOrders: [],
+        tiktokProducts: [],
+      });
+    }
+
+    const effectiveView = view === 'default' ? 'orders' : view;
+
+    // 4A. TikTok Shop Products & Inventory (with main images & SKU stock)
+    if (effectiveView === 'products') {
+      const prodRes = await callTikTokShopApi<{
+        products?: Array<{
+          id: string;
+          title?: string;
+          status?: string;
+          create_time?: number;
+          update_time?: number;
+          main_images?: Array<{ urls?: string[]; thumb_urls?: string[] }>;
+          skus?: Array<{
+            id: string;
+            seller_sku?: string;
+            price?: { currency?: string; tax_exclusive_price?: string; sale_price?: string };
+            inventory?: Array<{ quantity?: number }>;
+          }>;
+        }>;
+        total_count?: number;
+      }>({
+        method: 'POST',
+        pathname: '/product/202309/products/search',
+        query: { shop_cipher: shopCipher, page_size: '25' },
+        body: {},
+        accessToken,
+        connectionId: conn.id,
+        tokenBundle: tokens,
+      });
+
+      if (!prodRes.ok) {
+        return NextResponse.json({
+          ok: true,
+          family,
+          apiError: `TikTok Shop Products API (${prodRes.code}): ${prodRes.message}`,
+          tiktokProducts: [],
+        });
+      }
+
+      const tiktokProducts = (prodRes.data?.products || []).map((p) => {
+        const img =
+          p.main_images?.[0]?.thumb_urls?.[0] || p.main_images?.[0]?.urls?.[0] || '';
+        const skus = (p.skus || []).map((s) => ({
+          id: s.id,
+          sellerSku: s.seller_sku || '',
+          price: s.price?.sale_price || s.price?.tax_exclusive_price || '0',
+          currency: s.price?.currency || 'VND',
+          stock: (s.inventory || []).reduce((sum, inv) => sum + (inv.quantity || 0), 0),
+        }));
+        return {
+          id: p.id,
+          title: p.title || '(Không tên)',
+          status: p.status || 'UNKNOWN',
+          imageUrl: img,
+          totalStock: skus.reduce((sum, s) => sum + s.stock, 0),
+          minPrice: skus[0]?.price || '0',
+          currency: skus[0]?.currency || 'VND',
+          skuCount: skus.length,
+          skus,
+          updatedAt: p.update_time ? new Date(p.update_time * 1000).toISOString() : '',
+        };
+      });
+
+      return NextResponse.json({
+        ok: true,
+        family,
+        totalCount: prodRes.data?.total_count ?? tiktokProducts.length,
+        tiktokProducts,
+      });
+    }
+
+    // 4B. TikTok Shop Orders (with buyer, status, total & line items + product photos)
+    const statusFilter = (sp.get('orderStatus') || '').trim().toUpperCase();
+    const orderBody: Record<string, unknown> = {};
+    if (statusFilter && statusFilter !== 'ALL') {
+      orderBody.order_status = statusFilter;
+    }
+
+    const orderRes = await callTikTokShopApi<{
+      orders?: Array<{
+        id: string;
+        status?: string;
+        create_time?: number;
+        update_time?: number;
+        buyer_email?: string;
+        recipient_address?: {
+          name?: string;
+          phone_number?: string;
+          full_address?: string;
+        };
+        payment?: {
+          currency?: string;
+          total_amount?: string;
+          shipping_fee?: string;
+        };
+        tracking_number?: string;
+        shipping_provider?: string;
+        line_items?: Array<{
+          id: string;
+          product_id?: string;
+          product_name?: string;
+          sku_name?: string;
+          sku_image?: string;
+          sale_price?: string;
+          currency?: string;
+        }>;
+      }>;
+      total_count?: number;
+    }>({
+      method: 'POST',
+      pathname: '/order/202309/orders/search',
+      query: { shop_cipher: shopCipher, page_size: '25' },
+      body: orderBody,
+      accessToken,
+      connectionId: conn.id,
+      tokenBundle: tokens,
+    });
+
+    if (!orderRes.ok) {
+      return NextResponse.json({
+        ok: true,
+        family,
+        apiError: `TikTok Shop Orders API (${orderRes.code}): ${orderRes.message}`,
+        tiktokOrders: [],
+      });
+    }
+
+    const tiktokOrders = (orderRes.data?.orders || []).map((o) => ({
+      id: o.id,
+      status: o.status || 'UNKNOWN',
+      createdAt: o.create_time ? new Date(o.create_time * 1000).toISOString() : '',
+      buyerName: o.recipient_address?.name || o.buyer_email || 'Khách hàng TikTok Shop',
+      buyerPhone: o.recipient_address?.phone_number || '',
+      shippingAddress: o.recipient_address?.full_address || '',
+      totalAmount: o.payment?.total_amount || '0',
+      shippingFee: o.payment?.shipping_fee || '0',
+      currency: o.payment?.currency || 'VND',
+      trackingNumber: o.tracking_number || '',
+      shippingProvider: o.shipping_provider || '',
+      items: (o.line_items || []).map((li) => ({
+        id: li.id,
+        productName: li.product_name || 'Sản phẩm',
+        skuName: li.sku_name || '',
+        imageUrl: li.sku_image || '',
+        price: li.sale_price || '0',
+        currency: li.currency || o.payment?.currency || 'VND',
+      })),
+    }));
+
+    return NextResponse.json({
+      ok: true,
+      family,
+      totalCount: orderRes.data?.total_count ?? tiktokOrders.length,
+      tiktokOrders,
+    });
+  }
+
+  // ==================== 5. SHOPEE / ZALO / WEBSITE ====================
   const events = await listUserSocialEvents(auth.user.id, { connectionId: conn.id, limit: 25 });
   return NextResponse.json({
     ok: true,
     family,
     events,
     notice:
-      family === 'tiktok-shop' || family === 'shopee'
-        ? 'Kênh Sàn TMĐT đồng bộ đơn hàng & tồn kho tự động ngay khi hoàn tất ủy quyền Seller OAuth (Live/Sandbox).'
+      family === 'shopee'
+        ? 'Kênh Shopee đồng bộ đơn hàng & tồn kho tự động ngay khi hoàn tất duyệt hồ sơ Shopee Open Platform.'
         : 'Theo dõi hội thoại & nhật ký sự kiện trực tiếp của kênh bên dưới.',
   });
 }

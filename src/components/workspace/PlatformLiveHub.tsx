@@ -27,6 +27,8 @@ import {
   ShieldAlert,
   RotateCcw,
   Eye,
+  ShoppingBag,
+  Package,
 } from 'lucide-react';
 import type { PlatformConnection, SocialAutomationEvent } from '@/lib/cmsStore';
 
@@ -122,6 +124,53 @@ interface LiveDriveFile {
   iconLink: string;
 }
 
+interface TikTokOrderItem {
+  id: string;
+  productName: string;
+  skuName: string;
+  imageUrl: string;
+  price: string;
+  currency: string;
+}
+
+interface TikTokOrder {
+  id: string;
+  status: string;
+  createdAt: string;
+  buyerName: string;
+  buyerPhone: string;
+  shippingAddress: string;
+  totalAmount: string;
+  shippingFee: string;
+  currency: string;
+  trackingNumber: string;
+  shippingProvider: string;
+  items: TikTokOrderItem[];
+}
+
+interface TikTokProduct {
+  id: string;
+  title: string;
+  status: string;
+  imageUrl: string;
+  totalStock: number;
+  minPrice: string;
+  currency: string;
+  skuCount: number;
+  updatedAt: string;
+}
+
+const TIKTOK_ORDER_STATUSES = [
+  { id: 'ALL', label: 'Tất cả đơn' },
+  { id: 'UNPAID', label: 'Chờ thanh toán' },
+  { id: 'AWAITING_SHIPMENT', label: 'Chờ giao hàng' },
+  { id: 'AWAITING_COLLECTION', label: 'Chờ lấy hàng' },
+  { id: 'IN_TRANSIT', label: 'Đang vận chuyển' },
+  { id: 'DELIVERED', label: 'Đã giao' },
+  { id: 'COMPLETED', label: 'Hoàn thành' },
+  { id: 'CANCELLED', label: 'Đã hủy' },
+] as const;
+
 const GMAIL_FOLDERS = [
   { id: 'INBOX', label: 'Hộp thư đến', icon: Inbox },
   { id: 'ALL', label: 'Tất cả thư', icon: Mail },
@@ -173,7 +222,9 @@ export function PlatformLiveHub({
           ? 'emails'
           : platformFamily === 'google-sheets'
             ? 'sheets'
-            : 'events';
+            : platformFamily === 'tiktok-shop'
+              ? 'orders'
+              : 'events';
 
   const [subView, setSubView] = useState<string>(defaultSubView);
   const [loading, setLoading] = useState(true);
@@ -229,6 +280,12 @@ export function PlatformLiveHub({
   const [driveQuery, setDriveQuery] = useState<string>('');
   const [driveNextPage, setDriveNextPage] = useState<string>('');
   const [selectedDriveId, setSelectedDriveId] = useState<string>('');
+
+  // TikTok Shop states
+  const [tiktokOrders, setTiktokOrders] = useState<TikTokOrder[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
+  const [tiktokOrderStatus, setTiktokOrderStatus] = useState<string>('ALL');
+  const [tiktokProducts, setTiktokProducts] = useState<TikTokProduct[]>([]);
 
   // Fallback events
   const [fallbackEvents, setFallbackEvents] = useState<SocialAutomationEvent[]>([]);
@@ -290,6 +347,16 @@ export function PlatformLiveHub({
         );
       }
     }
+    if (Array.isArray(data.tiktokOrders)) {
+      const nextOrders = data.tiktokOrders as TikTokOrder[];
+      setTiktokOrders(nextOrders);
+      setSelectedOrderId((prev) =>
+        nextOrders.some((o) => o.id === prev) ? prev : nextOrders[0]?.id || ''
+      );
+    }
+    if (Array.isArray(data.tiktokProducts)) {
+      setTiktokProducts(data.tiktokProducts as TikTokProduct[]);
+    }
     if (Array.isArray(data.events)) {
       setFallbackEvents(data.events as SocialAutomationEvent[]);
     }
@@ -328,6 +395,9 @@ export function PlatformLiveHub({
           qs.set('fileType', opts?.fileType ?? driveFilter);
           if ((opts?.q ?? driveQuery).trim()) qs.set('q', (opts?.q ?? driveQuery).trim());
         }
+        if (viewToLoad === 'orders' && tiktokOrderStatus !== 'ALL') {
+          qs.set('orderStatus', tiktokOrderStatus);
+        }
         if (opts?.pageToken) qs.set('pageToken', opts.pageToken);
 
         const res = await fetch(
@@ -358,6 +428,9 @@ export function PlatformLiveHub({
         const qs = new URLSearchParams({ view: subView });
         if (subView === 'emails') qs.set('folder', gmailFolder);
         if (subView === 'drive') qs.set('fileType', driveFilter);
+        if (subView === 'orders' && tiktokOrderStatus !== 'ALL') {
+          qs.set('orderStatus', tiktokOrderStatus);
+        }
         const res = await fetch(
           `/api/workspace/platforms/${encodeURIComponent(connection.id)}/live?${qs.toString()}`
         );
@@ -378,7 +451,7 @@ export function PlatformLiveHub({
     return () => {
       active = false;
     };
-  }, [connection.id, subView, gmailFolder, driveFilter, applyLivePayload]);
+  }, [connection.id, subView, gmailFolder, driveFilter, tiktokOrderStatus, applyLivePayload]);
 
   // Fetch full Gmail message (HTML body + PDF/Image/Video attachments) whenever selectedEmailId changes
   useEffect(() => {
@@ -445,6 +518,7 @@ export function PlatformLiveHub({
   const selectedConv = conversations.find((c) => c.id === selectedConvId) || null;
   const selectedPost = posts.find((p) => p.id === selectedPostId) || null;
   const selectedDrive = driveFiles.find((f) => f.id === selectedDriveId) || null;
+  const selectedOrder = tiktokOrders.find((o) => o.id === selectedOrderId) || null;
 
   const handleSendConvReply = async () => {
     if (!selectedConv || !replyText.trim()) return;
@@ -827,6 +901,41 @@ export function PlatformLiveHub({
               >
                 <HardDrive className="h-3.5 w-3.5" />
                 Google Drive (PDF / Ảnh / Video)
+              </button>
+            </>
+          )}
+
+          {platformFamily === 'tiktok-shop' && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setSubView('orders');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  subView === 'orders'
+                    ? 'bg-[#0284C7] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <ShoppingBag className="h-3.5 w-3.5" />
+                Đơn hàng TikTok Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setSubView('products');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  subView === 'products'
+                    ? 'bg-[#0284C7] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5" />
+                Sản phẩm &amp; Tồn kho
               </button>
             </>
           )}
@@ -1981,6 +2090,215 @@ export function PlatformLiveHub({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ==================== VIEW 6B: TIKTOK SHOP ORDERS ==================== */}
+      {subView === 'orders' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#CBD5E1] bg-white p-3">
+            {TIKTOK_ORDER_STATUSES.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setTiktokOrderStatus(st.id);
+                }}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer border ${
+                  tiktokOrderStatus === st.id
+                    ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                    : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#EFF6FF]'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-xl border border-[#CBD5E1] bg-white grid grid-cols-1 lg:grid-cols-12 min-h-[480px] overflow-hidden">
+            <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] divide-y divide-[#E2E8F0] max-h-[560px] overflow-y-auto">
+              {loading ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  Đang tải đơn hàng từ TikTok Shop...
+                </div>
+              ) : tiktokOrders.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  Chưa có đơn hàng nào ở trạng thái này.
+                </div>
+              ) : (
+                tiktokOrders.map((o) => {
+                  const active = o.id === selectedOrderId;
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => setSelectedOrderId(o.id)}
+                      className={`w-full text-left p-3.5 space-y-1 cursor-pointer ${
+                        active ? 'bg-[#EFF6FF]' : 'bg-white hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold font-mono text-[#0F172A] truncate">
+                          #{o.id}
+                        </span>
+                        <span className="rounded-full bg-[#EFF6FF] border border-[#BAE6FD] px-2 py-0.5 text-[10px] font-bold text-[#0369A1]">
+                          {o.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#334155] truncate">{o.buyerName}</p>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-[#0284C7]">
+                          {Number(o.totalAmount).toLocaleString('vi-VN')} {o.currency}
+                        </span>
+                        <span className="text-[#64748B]">
+                          {o.items.length} SP ·{' '}
+                          {o.createdAt ? new Date(o.createdAt).toLocaleDateString('vi-VN') : ''}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="lg:col-span-7 p-4 space-y-4 max-h-[560px] overflow-y-auto">
+              {selectedOrder ? (
+                <>
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold font-mono text-[#0F172A]">
+                        Đơn #{selectedOrder.id}
+                      </span>
+                      <span className="rounded-full bg-[#0284C7] text-white px-2.5 py-0.5 text-[10px] font-bold">
+                        {selectedOrder.status}
+                      </span>
+                    </div>
+                    <p className="text-[#334155]">
+                      <strong>Khách hàng:</strong> {selectedOrder.buyerName}
+                      {selectedOrder.buyerPhone ? ` · ${selectedOrder.buyerPhone}` : ''}
+                    </p>
+                    {selectedOrder.shippingAddress && (
+                      <p className="text-[#475569]">
+                        <strong>Địa chỉ:</strong> {selectedOrder.shippingAddress}
+                      </p>
+                    )}
+                    {selectedOrder.trackingNumber && (
+                      <p className="text-[#475569] font-mono text-[11px]">
+                        <strong>Vận đơn:</strong> {selectedOrder.shippingProvider}{' '}
+                        {selectedOrder.trackingNumber}
+                      </p>
+                    )}
+                    <p className="text-[#0284C7] font-bold pt-1">
+                      Tổng thanh toán: {Number(selectedOrder.totalAmount).toLocaleString('vi-VN')}{' '}
+                      {selectedOrder.currency}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-bold text-[#0F172A]">
+                      Sản phẩm trong đơn ({selectedOrder.items.length})
+                    </h4>
+                    {selectedOrder.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-3 rounded-lg border border-[#E2E8F0] bg-white p-2.5"
+                      >
+                        {item.imageUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(item.imageUrl)}
+                            className="shrink-0 cursor-pointer"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.imageUrl}
+                              alt={item.productName}
+                              className="h-14 w-14 rounded-md object-cover border border-[#E2E8F0]"
+                            />
+                          </button>
+                        ) : (
+                          <div className="h-14 w-14 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-center shrink-0 text-[#94A3B8]">
+                            <Package className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-[#0F172A] line-clamp-2">
+                            {item.productName}
+                          </p>
+                          {item.skuName && (
+                            <p className="text-[11px] text-[#64748B]">Phân loại: {item.skuName}</p>
+                          )}
+                          <p className="text-xs font-bold text-[#0284C7] mt-0.5">
+                            {Number(item.price).toLocaleString('vi-VN')} {item.currency}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-[#64748B]">
+                  Chọn 1 đơn hàng ở cột trái để xem chi tiết sản phẩm, ảnh và vận đơn.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== VIEW 6C: TIKTOK SHOP PRODUCTS & INVENTORY ==================== */}
+      {subView === 'products' && (
+        <div className="rounded-xl border border-[#CBD5E1] bg-white p-4">
+          {loading ? (
+            <div className="p-8 text-center text-xs text-[#64748B]">
+              Đang tải sản phẩm &amp; tồn kho từ TikTok Shop...
+            </div>
+          ) : tiktokProducts.length === 0 ? (
+            <div className="p-8 text-center text-xs text-[#64748B]">
+              Gian hàng chưa có sản phẩm nào đồng bộ.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {tiktokProducts.map((p) => (
+                <div
+                  key={p.id}
+                  className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex gap-3"
+                >
+                  {p.imageUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxUrl(p.imageUrl)}
+                      className="shrink-0 cursor-pointer"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={p.imageUrl}
+                        alt={p.title}
+                        className="h-16 w-16 rounded-md object-cover border border-[#CBD5E1] bg-white"
+                      />
+                    </button>
+                  ) : (
+                    <div className="h-16 w-16 rounded-md border border-[#CBD5E1] bg-white flex items-center justify-center shrink-0 text-[#94A3B8]">
+                      <Package className="h-6 w-6" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-xs font-bold text-[#0F172A] line-clamp-2">{p.title}</p>
+                    <p className="text-xs font-bold text-[#0284C7]">
+                      {Number(p.minPrice).toLocaleString('vi-VN')} {p.currency}
+                    </p>
+                    <div className="flex items-center justify-between text-[10px] text-[#64748B]">
+                      <span>
+                        Tồn: <strong className="text-[#0F172A]">{p.totalStock}</strong> ({p.skuCount} SKU)
+                      </span>
+                      <span className="font-mono uppercase">{p.status}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

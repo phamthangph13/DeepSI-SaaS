@@ -8,6 +8,7 @@ import {
   getPlatformOAuthDescriptor,
   type OAuthProviderKey,
 } from '@/lib/platformOAuth';
+import { fetchTikTokAuthorizedShops } from '@/lib/tiktokShopApi';
 
 export const PLATFORM_OAUTH_COOKIE = 'deepsi_platform_oauth';
 
@@ -444,8 +445,8 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
         shopId,
       };
     } else if (saved.provider === 'tiktok-shop') {
-      const appKey = process.env.TIKTOK_SHOP_APP_KEY || '';
-      const appSecret = process.env.TIKTOK_SHOP_APP_SECRET || '';
+      const appKey = process.env.TIKTOK_SHOP_APP_KEY?.trim() || '';
+      const appSecret = process.env.TIKTOK_SHOP_APP_SECRET?.trim() || '';
       const tokenUrl = new URL('https://auth.tiktok-shops.com/api/v2/token/get');
       tokenUrl.searchParams.set('app_key', appKey);
       tokenUrl.searchParams.set('app_secret', appSecret);
@@ -453,11 +454,57 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
       tokenUrl.searchParams.set('grant_type', 'authorized_code');
 
       const tokenRes = await fetch(tokenUrl.toString());
-      const tokenJson = await tokenRes.json();
+      const tokenJson = await tokenRes.json().catch(() => ({}));
       const data = tokenJson?.data;
       if (!tokenRes.ok || !data?.access_token) {
-        return failRedirect('tiktok_token_exchange_failed');
+        const reason = tokenJson?.message
+          ? `tiktok_token_failed: ${tokenJson.message}`
+          : 'tiktok_token_exchange_failed';
+        return failRedirect(reason);
       }
+
+      if (typeof data.access_token_expire_in === 'number') {
+        tokenExpiresAt =
+          data.access_token_expire_in > 1_000_000_000
+            ? new Date(data.access_token_expire_in * 1000).toISOString()
+            : new Date(Date.now() + data.access_token_expire_in * 1000).toISOString();
+      }
+
+      const authorizedShops = await fetchTikTokAuthorizedShops(data.access_token);
+      if (authorizedShops.length > 0) {
+        for (const shop of authorizedShops) {
+          const shopTokens = encryptTokenPayload({
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token,
+            openId: data.open_id,
+            sellerName: data.seller_name,
+            shopId: shop.id,
+            shopName: shop.name,
+            shopCipher: shop.cipher,
+            region: shop.region,
+            sellerType: shop.seller_type,
+          });
+          await upsertClientConnection({
+            user: auth.user,
+            platformId: platform.id,
+            accountLabel: shop.region ? `${shop.name} (${shop.region})` : shop.name,
+            providerAccountId: shop.id,
+            authMethod: 'oauth',
+            scopes: descriptor.scopes,
+            webhookSubscribed: true,
+            tokenExpiresAt,
+            encryptedTokens: shopTokens,
+            assignedAgentIds: auth.user.activeAgentIds.slice(0, 1),
+          });
+        }
+
+        const res = NextResponse.redirect(
+          `${origin}/workspace/kenh-ket-noi?connected=${encodeURIComponent(platform.id)}`
+        );
+        res.cookies.delete(PLATFORM_OAUTH_COOKIE);
+        return res;
+      }
+
       accountLabel = data.seller_name || 'TikTok Shop';
       providerAccountId = data.open_id || '';
       webhookSubscribed = true;
@@ -465,6 +512,7 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
         openId: data.open_id,
+        sellerName: data.seller_name,
       };
     }
 
