@@ -188,8 +188,45 @@ export function getPlatformPermissionSpecs(slugOrName: string): PlatformPermissi
           riskLevel: 'high',
         },
       ];
-    case 'zalo':
     case 'instagram':
+      return [
+        {
+          key: 'auto_reply_dm',
+          label: 'Tự động trả lời tin nhắn DM Instagram 24/7',
+          description: 'Phản hồi tin nhắn trực tiếp và Story reply trong cửa sổ 24 giờ theo SOP.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'auto_reply_comment',
+          label: 'Tự động trả lời bình luận công khai dưới bài viết / Reels',
+          description: 'Trả lời lịch sự các bình luận hỏi giá/thông tin sản phẩm.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+        {
+          key: 'comment_to_dm',
+          label: 'Tự động nhắn inbox riêng khi khách bình luận (Comment-to-DM)',
+          description: 'Gửi Private Reply qua DM trong vòng 7 ngày kể từ lúc khách bình luận.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+        {
+          key: 'auto_post_media',
+          label: 'Đăng ảnh / Reels trực tiếp lên Instagram',
+          description: 'Cho phép AI đăng bài kèm ảnh/video công khai theo lịch hoặc thủ công.',
+          defaultEnabled: true,
+          riskLevel: 'medium',
+        },
+        {
+          key: 'capture_leads',
+          label: 'Trích xuất SĐT & nhu cầu khách hàng vào CRM',
+          description: 'Tự động gom thông tin khách quan tâm từ DM và bình luận.',
+          defaultEnabled: true,
+          riskLevel: 'low',
+        },
+      ];
+    case 'zalo':
     case 'website-widget':
       return [
         {

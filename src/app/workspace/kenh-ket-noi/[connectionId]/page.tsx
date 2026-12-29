@@ -100,9 +100,10 @@ export default function PlatformManagePage() {
   const [widgetGreeting, setWidgetGreeting] = useState('');
   const [assignedAgentIds, setAssignedAgentIds] = useState<string[]>([]);
 
-  // Quick Facebook post state
+  // Quick Facebook / Instagram post state
   const [postTopic, setPostTopic] = useState('');
   const [postMessage, setPostMessage] = useState('');
+  const [postImageUrl, setPostImageUrl] = useState('');
   const [copiedWidget, setCopiedWidget] = useState(false);
 
   const applyDetailPayload = useCallback(
@@ -305,15 +306,19 @@ export default function PlatformManagePage() {
           connectionId: connection.id,
           topic: postTopic.trim(),
           message: postMessage.trim(),
+          imageUrl: platformFamily === 'instagram' ? postImageUrl.trim() : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Meta từ chối đăng bài.');
       } else {
-        setNotice(`Đã đăng bài lên Fanpage thành công! Mã bài viết: ${data.postId}`);
+        setNotice(
+          `Đã đăng bài lên ${platformFamily === 'instagram' ? 'Instagram' : 'Fanpage'} thành công! Mã bài viết: ${data.postId}`
+        );
         setPostTopic('');
         setPostMessage('');
+        setPostImageUrl('');
         await loadDetail();
       }
     } finally {
@@ -834,14 +839,15 @@ export default function PlatformManagePage() {
 
           {/* Right: Platform-Specific Quick Console */}
           <div className="lg:col-span-6 rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-4">
-            {platformFamily === 'facebook' ? (
+            {platformFamily === 'facebook' || platformFamily === 'instagram' ? (
               <>
                 <div>
                   <h3 className="text-sm font-bold text-[#0F172A]">
                     Đăng bài trực tiếp lên {connection.accountLabel}
                   </h3>
                   <p className="text-xs text-[#475569] mt-0.5">
-                    AI chỉ đọc đúng phạm vi SOP bạn đã chọn bên trái để soạn và đăng lên Fanpage.
+                    AI chỉ đọc đúng phạm vi SOP bạn đã chọn bên trái để soạn và đăng lên{' '}
+                    {platformFamily === 'instagram' ? 'Instagram (yêu cầu link ảnh công khai)' : 'Fanpage'}.
                   </p>
                 </div>
                 <div className="space-y-2.5">
@@ -852,6 +858,15 @@ export default function PlatformManagePage() {
                     placeholder="Nhập chủ đề bài đăng (VD: Ưu đãi cuối tuần giảm 15%)..."
                     className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
                   />
+                  {platformFamily === 'instagram' && (
+                    <input
+                      type="url"
+                      value={postImageUrl}
+                      onChange={(e) => setPostImageUrl(e.target.value)}
+                      placeholder="URL ảnh công khai (https://...jpg hoặc .png) — bắt buộc với Instagram"
+                      className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
+                    />
+                  )}
                   <button
                     type="button"
                     disabled={busyKey === 'draft'}
@@ -865,17 +880,29 @@ export default function PlatformManagePage() {
                     rows={7}
                     value={postMessage}
                     onChange={(e) => setPostMessage(e.target.value)}
-                    placeholder="Nội dung bài đăng Facebook Fanpage..."
+                    placeholder={
+                      platformFamily === 'instagram'
+                        ? 'Nội dung caption Instagram...'
+                        : 'Nội dung bài đăng Facebook Fanpage...'
+                    }
                     className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#0284C7]"
                   />
                   <button
                     type="button"
-                    disabled={busyKey === 'publish' || postMessage.trim().length < 5}
+                    disabled={
+                      busyKey === 'publish' ||
+                      postMessage.trim().length < 5 ||
+                      (platformFamily === 'instagram' && !postImageUrl.trim())
+                    }
                     onClick={handleQuickPublishPost}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 cursor-pointer"
                   >
                     <Send className="h-3.5 w-3.5" />
-                    {busyKey === 'publish' ? 'Đang đăng...' : 'Đăng lên Fanpage ngay'}
+                    {busyKey === 'publish'
+                      ? 'Đang đăng...'
+                      : platformFamily === 'instagram'
+                        ? 'Đăng ảnh lên Instagram ngay'
+                        : 'Đăng lên Fanpage ngay'}
                   </button>
                 </div>
               </>

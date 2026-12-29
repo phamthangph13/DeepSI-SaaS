@@ -124,11 +124,16 @@ export function getPlatformOAuthDescriptor(platformSlug: string): PlatformOAuthD
         buttonLabel: 'Đăng nhập Instagram 1-Click',
         personalFriendly: true,
         accountEligibilityNote: 'Cá nhân bật miễn phí chế độ Creator (không cần GPKD)',
-        scopes: ['instagram_business_basic', 'instagram_business_manage_messages'],
+        scopes: [
+          'instagram_business_basic',
+          'instagram_business_manage_messages',
+          'instagram_business_manage_comments',
+          'instagram_business_content_publish',
+        ],
         envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
         configured,
         docsNote:
-          'Đăng nhập trực tiếp bằng Instagram Creator/Business (không cần Facebook Page hay GPKD).',
+          'Đăng nhập trực tiếp bằng Instagram Creator/Business (Long-lived Token 60 ngày, DM 24/7, Comment-to-DM và đăng ảnh/Reels).',
         autoConnectType: 'oauth',
       };
     }
@@ -314,7 +319,8 @@ export function buildAuthorizeUrl(input: {
       client_id: igAppId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'instagram_business_basic,instagram_business_manage_messages',
+      scope:
+        'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish',
       state,
     });
     return `https://www.instagram.com/oauth/authorize?${params.toString()}`;

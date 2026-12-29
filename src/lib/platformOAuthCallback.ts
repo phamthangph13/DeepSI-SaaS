@@ -226,14 +226,42 @@ export async function handlePlatformOAuthCallback(request: Request): Promise<Nex
       if (!tokenRes.ok || !tokenJson.access_token) {
         return failRedirect('instagram_token_exchange_failed');
       }
+
+      // Exchange 1-hour short-lived token for 60-day Long-lived Instagram token
+      let finalAccessToken = String(tokenJson.access_token);
+      let expiresInSec = 3600;
+      try {
+        const llUrl = new URL('https://graph.instagram.com/access_token');
+        llUrl.searchParams.set('grant_type', 'ig_exchange_token');
+        llUrl.searchParams.set('client_secret', igAppSecret);
+        llUrl.searchParams.set('access_token', finalAccessToken);
+        const llRes = await fetch(llUrl.toString());
+        const llJson = await llRes.json().catch(() => ({}));
+        if (llRes.ok && typeof llJson.access_token === 'string') {
+          finalAccessToken = llJson.access_token;
+          if (typeof llJson.expires_in === 'number') {
+            expiresInSec = llJson.expires_in;
+          } else {
+            expiresInSec = 60 * 24 * 3600;
+          }
+        }
+      } catch {
+        // Keep short-lived token as fallback
+      }
+
       const meRes = await fetch(
-        `https://graph.instagram.com/me?fields=id,username&access_token=${encodeURIComponent(tokenJson.access_token)}`
+        `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,account_type&access_token=${encodeURIComponent(finalAccessToken)}`
       );
       const meJson = await meRes.json().catch(() => ({}));
-      accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Creator';
-      providerAccountId = String(meJson.id || tokenJson.user_id || '');
+      accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Professional';
+      providerAccountId = String(meJson.user_id || meJson.id || tokenJson.user_id || '');
       webhookSubscribed = true;
-      tokenBundle = { accessToken: tokenJson.access_token, userId: providerAccountId };
+      tokenExpiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
+      tokenBundle = {
+        accessToken: finalAccessToken,
+        igUserId: providerAccountId,
+        username: meJson.username || '',
+      };
     } else if (saved.provider === 'zalo') {
       const appId = process.env.ZALO_APP_ID || '';
       const appSecret = process.env.ZALO_APP_SECRET || '';

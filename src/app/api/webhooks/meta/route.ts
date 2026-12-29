@@ -16,17 +16,21 @@ import { findUserById, updateUser } from '@/lib/saasStore';
 import { generateCustomerReply, type AIGuardrailContext } from '@/lib/aiEngine';
 
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
-  const appSecret = process.env.FACEBOOK_APP_SECRET?.trim();
-  if (!appSecret) return true;
+  const secrets = [
+    process.env.FACEBOOK_APP_SECRET?.trim(),
+    process.env.INSTAGRAM_APP_SECRET?.trim(),
+  ].filter((s): s is string => Boolean(s));
+  if (secrets.length === 0) return true;
   if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
-  const expected = `sha256=${crypto
-    .createHmac('sha256', appSecret)
-    .update(rawBody, 'utf8')
-    .digest('hex')}`;
   const bufA = Buffer.from(signatureHeader);
-  const bufB = Buffer.from(expected);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  return secrets.some((secret) => {
+    const expected = `sha256=${crypto
+      .createHmac('sha256', secret)
+      .update(rawBody, 'utf8')
+      .digest('hex')}`;
+    const bufB = Buffer.from(expected);
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  });
 }
 
 // Meta Webhook Verification Handshake (GET)
@@ -59,11 +63,291 @@ export async function POST(request: Request) {
 
   try {
     const payload = JSON.parse(rawBody);
-    if (payload.object !== 'page' || !Array.isArray(payload.entry)) {
+    if (
+      (payload.object !== 'page' && payload.object !== 'instagram') ||
+      !Array.isArray(payload.entry)
+    ) {
       return NextResponse.json({ ok: true, ignored: true });
     }
 
     const allRoles = await listAgentRoles();
+
+    // ==================== INSTAGRAM WEBHOOK (DM + COMMENT + COMMENT-TO-DM) ====================
+    if (payload.object === 'instagram') {
+      for (const entry of payload.entry) {
+        const igAccountId = String(entry.id || '');
+        if (!igAccountId) continue;
+
+        const conn = await getStoredConnectionWithTokens({ providerAccountId: igAccountId });
+        if (!conn || conn.status !== 'connected') continue;
+
+        const tokens = decryptTokenPayload(conn.encryptedTokens);
+        const igAccessToken =
+          typeof tokens?.accessToken === 'string' ? tokens.accessToken : '';
+        if (!igAccessToken) continue;
+
+        const user = await findUserById(conn.userId);
+        if (!user || user.status !== 'active') continue;
+
+        if (user.monthlyTokenLimit !== null && user.tokensUsedThisMonth >= user.monthlyTokenLimit) {
+          await recordSocialAutomationEvent({
+            userId: user.id,
+            connectionId: conn.id,
+            platformName: conn.accountLabel,
+            kind: 'messenger_reply',
+            outputText: '[Hết hạn mức 1B token gói Free] Nâng cấp Mythos để tiếp tục chạy Instagram 24/7.',
+            provider: 'quota-guard',
+            status: 'skipped_by_policy',
+          });
+          continue;
+        }
+
+        const activeTemplate = await findActiveTemplateForConnection(user.id, conn.id);
+        const templateAgentIds = activeTemplate
+          ? activeTemplate.nodes.filter((n) => n.kind === 'agent').map((n) => n.refId)
+          : [];
+        const candidateAgentIds =
+          templateAgentIds.length > 0 ? templateAgentIds : conn.assignedAgentIds;
+        const primaryAgentId =
+          candidateAgentIds.find((id) => user.activeAgentIds.includes(id)) || candidateAgentIds[0];
+        const primaryRole = primaryAgentId
+          ? allRoles.find((r) => r.id === primaryAgentId)
+          : undefined;
+        const agentPolicy = primaryRole ? await getAgentPolicy(user.id, primaryRole) : null;
+
+        let allowedDocIds: string[] | null = null;
+        if (activeTemplate && activeTemplate.docScopeMode === 'selected') {
+          allowedDocIds = activeTemplate.allowedDocIds || [];
+        } else {
+          const chDocs =
+            conn.dataPolicy?.docAccessMode === 'selected' ? conn.dataPolicy.allowedDocIds : null;
+          const agDocs =
+            agentPolicy?.docAccessMode === 'selected' ? agentPolicy.allowedDocIds : null;
+          allowedDocIds =
+            chDocs && agDocs
+              ? chDocs.filter((id) => agDocs.includes(id))
+              : chDocs ?? agDocs ?? null;
+        }
+
+        const guardrails: AIGuardrailContext = {
+          allowedDocIds,
+          allowedActions: agentPolicy?.allowedActions.filter((a) => a.enabled).map((a) => a.label),
+          forbiddenRules: agentPolicy?.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
+          customPersonaNote: [
+            activeTemplate ? `Đang chạy theo kịch bản: "${activeTemplate.name}".` : '',
+            agentPolicy?.customPersonaNote || '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        };
+
+        const maskLogs = conn.dataPolicy?.maskPiiInLogs !== false;
+        const formatLogText = (t: string) => (maskLogs ? maskSensitivePii(t) : t);
+        const withinSchedule = isWithinOperatingSchedule(
+          activeTemplate?.operatingSchedule || conn.operatingSchedule
+        );
+        const draftOnly =
+          conn.approvalMode === 'draft-approval' || agentPolicy?.autonomyMode === 'draft-only';
+        const agentCanReply =
+          !agentPolicy || (agentPolicy.channelAccess[conn.id] || 'reply') !== 'read';
+
+        // 1. Instagram Direct Messages (24h window)
+        if (Array.isArray(entry.messaging)) {
+          for (const msgEvent of entry.messaging) {
+            const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
+            const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
+            const isEcho = Boolean(msgEvent?.message?.is_echo);
+            if (!senderId || !text || isEcho || senderId === igAccountId) continue;
+
+            const dmAllowed =
+              !conn.isPaused &&
+              withinSchedule &&
+              conn.channelPermissions?.auto_reply_dm !== false &&
+              agentCanReply;
+
+            if (!dmAllowed) {
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                agentId: primaryAgentId,
+                platformName: conn.accountLabel,
+                kind: 'messenger_reply',
+                incomingText: formatLogText(text),
+                outputText: '[Bỏ qua theo cấu hình quyền Instagram DM]',
+                provider: 'policy-guard',
+                status: 'skipped_by_policy',
+              });
+              continue;
+            }
+
+            const aiReply = await generateCustomerReply({
+              user,
+              incomingText: text,
+              channelName: `Instagram DM (${conn.accountLabel})`,
+              isComment: false,
+              guardrails,
+            });
+
+            if (draftOnly) {
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                agentId: primaryAgentId,
+                platformName: conn.accountLabel,
+                kind: 'messenger_reply',
+                incomingText: formatLogText(text),
+                outputText: aiReply.text,
+                provider: aiReply.provider,
+                status: 'draft_pending',
+              });
+              continue;
+            }
+
+            const sendRes = await fetch('https://graph.instagram.com/v21.0/me/messages', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${igAccessToken}`,
+              },
+              body: JSON.stringify({
+                recipient: { id: senderId },
+                message: { text: aiReply.text },
+              }),
+            });
+            const sendJson = await sendRes.json().catch(() => ({}));
+            await recordSocialAutomationEvent({
+              userId: user.id,
+              connectionId: conn.id,
+              agentId: primaryAgentId,
+              platformName: conn.accountLabel,
+              kind: 'messenger_reply',
+              incomingText: formatLogText(text),
+              outputText: aiReply.text,
+              externalId: sendJson?.message_id ? String(sendJson.message_id) : undefined,
+              provider: aiReply.provider,
+              status: sendRes.ok ? 'success' : 'failed',
+              errorMessage: sendRes.ok ? undefined : sendJson?.error?.message,
+            });
+            if (sendRes.ok) {
+              await updateUser(user.id, (u) => ({
+                ...u,
+                tokensUsedThisMonth: u.tokensUsedThisMonth + aiReply.tokensEstimated,
+              }));
+            }
+          }
+        }
+
+        // 2. Instagram Comments & Comment-to-DM (7-day Private Reply)
+        if (Array.isArray(entry.changes)) {
+          for (const change of entry.changes) {
+            if (change?.field !== 'comments') continue;
+            const val = change.value || {};
+            const commentId = val.id ? String(val.id) : '';
+            const commentText = val.text ? String(val.text).trim() : '';
+            const fromId = val.from?.id ? String(val.from.id) : '';
+            if (!commentId || !commentText || fromId === igAccountId) continue;
+
+            const canPublicReply =
+              !conn.isPaused &&
+              withinSchedule &&
+              conn.channelPermissions?.auto_reply_comment !== false &&
+              agentCanReply;
+            const canCommentToDm =
+              !conn.isPaused &&
+              withinSchedule &&
+              conn.channelPermissions?.comment_to_dm !== false &&
+              agentCanReply;
+
+            if (!canPublicReply && !canCommentToDm) continue;
+
+            const aiReply = await generateCustomerReply({
+              user,
+              incomingText: commentText,
+              channelName: `Instagram (${conn.accountLabel})`,
+              isComment: true,
+              guardrails,
+            });
+
+            if (draftOnly) {
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                agentId: primaryAgentId,
+                platformName: conn.accountLabel,
+                kind: 'comment_reply',
+                incomingText: formatLogText(commentText),
+                outputText: aiReply.text,
+                provider: aiReply.provider,
+                status: 'draft_pending',
+              });
+              continue;
+            }
+
+            if (canPublicReply) {
+              const pubRes = await fetch(
+                `https://graph.instagram.com/v21.0/${encodeURIComponent(commentId)}/replies`,
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    Authorization: `Bearer ${igAccessToken}`,
+                  },
+                  body: new URLSearchParams({ message: aiReply.text }),
+                }
+              );
+              const pubJson = await pubRes.json().catch(() => ({}));
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                agentId: primaryAgentId,
+                platformName: conn.accountLabel,
+                kind: 'comment_reply',
+                incomingText: formatLogText(commentText),
+                outputText: aiReply.text,
+                externalId: pubJson?.id ? String(pubJson.id) : undefined,
+                provider: aiReply.provider,
+                status: pubRes.ok ? 'success' : 'failed',
+                errorMessage: pubRes.ok ? undefined : pubJson?.error?.message,
+              });
+            }
+
+            if (canCommentToDm) {
+              const dmRes = await fetch('https://graph.instagram.com/v21.0/me/messages', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${igAccessToken}`,
+                },
+                body: JSON.stringify({
+                  recipient: { comment_id: commentId },
+                  message: { text: aiReply.text },
+                }),
+              });
+              const dmJson = await dmRes.json().catch(() => ({}));
+              await recordSocialAutomationEvent({
+                userId: user.id,
+                connectionId: conn.id,
+                agentId: primaryAgentId,
+                platformName: `${conn.accountLabel} (Comment-to-DM)`,
+                kind: 'messenger_reply',
+                incomingText: formatLogText(commentText),
+                outputText: aiReply.text,
+                externalId: dmJson?.message_id ? String(dmJson.message_id) : undefined,
+                provider: aiReply.provider,
+                status: dmRes.ok ? 'success' : 'failed',
+                errorMessage: dmRes.ok ? undefined : dmJson?.error?.message,
+              });
+            }
+
+            await updateUser(user.id, (u) => ({
+              ...u,
+              tokensUsedThisMonth: u.tokensUsedThisMonth + aiReply.tokensEstimated,
+            }));
+          }
+        }
+      }
+      return NextResponse.json({ ok: true });
+    }
 
     for (const entry of payload.entry) {
       const pageId = String(entry.id || '');
