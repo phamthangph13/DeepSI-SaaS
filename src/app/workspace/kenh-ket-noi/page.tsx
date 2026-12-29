@@ -25,8 +25,8 @@ import { PlatformLogo } from '@/components/shared/PlatformLogo';
 import type { PlatformConnection } from '@/lib/cmsStore';
 
 const CATEGORY_LABELS: Record<EnrichedPlatform['category'], string> = {
-  messaging: 'Nhắn tin & CSKH',
-  crm: 'CRM & Dữ liệu',
+  messaging: 'CSKH',
+  crm: 'Dữ liệu',
   ecommerce: 'Sàn TMĐT',
   'hr-ops': 'HR & Vận hành',
 };
@@ -82,7 +82,7 @@ export default function WorkspacePlatformsPage() {
               setPickPageIds(ids);
               setSelectedPickIds(ids);
               setNotice(
-                `Đã đồng bộ ${ids.length} Fanpage từ Facebook! Chọn những Fanpage bạn muốn bật chạy ngay bên dưới.`
+                `Đã đồng bộ ${ids.length} Fanpage từ Facebook! Chọn những Fanpage bạn muốn bật chạy ngay.`
               );
             }
           } else if (connectedId) {
@@ -125,7 +125,7 @@ export default function WorkspacePlatformsPage() {
     await fetch(`/api/workspace/platforms?id=${encodeURIComponent(conn.id)}`, {
       method: 'DELETE',
     });
-    setNotice(`Đã ngắt kết nối ${conn.platformName}.`);
+    setNotice(`Đã ngắt kết nối ${conn.accountLabel}.`);
     await loadData();
   };
 
@@ -153,7 +153,7 @@ export default function WorkspacePlatformsPage() {
       );
       setPickPageIds([]);
       setNotice(
-        `Đã kích hoạt ${selectedPickIds.length}/${pickPageIds.length} Fanpage. Các trang chưa chọn đã chuyển sang Tạm dừng (bật lại bất cứ lúc nào).`
+        `Đã kích hoạt ${selectedPickIds.length}/${pickPageIds.length} Fanpage. Các trang bỏ chọn đã tạm dừng.`
       );
       await loadData();
     } finally {
@@ -168,8 +168,8 @@ export default function WorkspacePlatformsPage() {
       : platforms;
 
   return (
-    <div className="space-y-5">
-      {/* Clean Header */}
+    <div className="space-y-4">
+      {/* Compact Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
@@ -178,36 +178,27 @@ export default function WorkspacePlatformsPage() {
           <h2 className="font-serif text-2xl font-semibold text-[#0F172A] mt-0.5">
             Kết nối nền tảng 1-Click
           </h2>
-          <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-            Đăng nhập 1 lần để nối các kênh bán hàng &amp; làm việc. Sau khi nối xong, sang mục{' '}
-            <Link href="/workspace/nhan-su" className="text-[#0284C7] font-semibold hover:underline">
-              Nhân sự AI
-            </Link>{' '}
-            để chọn ai trực kênh nào.
-          </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
-                filter === 'all' ? 'bg-[#EFF6FF] text-[#0284C7]' : 'text-[#64748B]'
-              }`}
-            >
-              Tất cả ({platforms.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('connected')}
-              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
-                filter === 'connected' ? 'bg-[#EFF6FF] text-[#0284C7]' : 'text-[#64748B]'
-              }`}
-            >
-              Đã kết nối ({connectedCount})
-            </button>
-          </div>
+        <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs shrink-0 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setFilter('all')}
+            className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+              filter === 'all' ? 'bg-[#EFF6FF] text-[#0284C7]' : 'text-[#64748B]'
+            }`}
+          >
+            Tất cả ({platforms.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter('connected')}
+            className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+              filter === 'connected' ? 'bg-[#EFF6FF] text-[#0284C7]' : 'text-[#64748B]'
+            }`}
+          >
+            Đã nối ({connectedCount})
+          </button>
         </div>
       </div>
 
@@ -229,183 +220,168 @@ export default function WorkspacePlatformsPage() {
         </div>
       )}
 
-      {/* Clean Compact Platform List */}
-      <div className="rounded-xl border border-[#CBD5E1] bg-white divide-y divide-[#E2E8F0] overflow-hidden">
-        {visiblePlatforms.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[#64748B]">
-            Chưa có nền tảng nào trong mục này.
-          </div>
-        ) : (
-          visiblePlatforms.map((platform) => {
+      {/* Compact 3-Column Platform Grid */}
+      {visiblePlatforms.length === 0 ? (
+        <div className="rounded-xl border border-[#CBD5E1] bg-white p-8 text-center text-sm text-[#64748B]">
+          Chưa có nền tảng nào trong mục này.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {visiblePlatforms.map((platform) => {
             const platformConns = connections.filter((c) => c.platformId === platform.id);
             const hasConnected = platformConns.length > 0;
             const locked = !platform.allowedPlans.includes(user.plan);
 
             return (
-              <div key={platform.id} className="p-4 sm:px-5 space-y-3 hover:bg-[#F8FAFC]">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <PlatformLogo slugOrId={platform.slug || platform.id} size={40} />
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-bold text-[#0F172A]">{platform.name}</h3>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
-                          {CATEGORY_LABELS[platform.category]}
-                        </span>
-                        {hasConnected && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857]">
-                            {platformConns.length} kênh đã nối
+              <div
+                key={platform.id}
+                className={`rounded-xl border bg-white p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  hasConnected ? 'border-[#7DD3FC]' : 'border-[#CBD5E1] hover:border-[#94A3B8]'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlatformLogo slugOrId={platform.slug || platform.id} size={34} />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-[#0F172A] truncate">
+                          {platform.name}
+                        </h3>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
+                            {CATEGORY_LABELS[platform.category]}
                           </span>
-                        )}
-                        <span
-                          className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
-                            platform.oauth.personalFriendly
-                              ? 'bg-[#EFF6FF] border-[#BAE6FD] text-[#0369A1]'
-                              : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#64748B]'
-                          }`}
-                        >
-                          {platform.oauth.accountEligibilityNote}
-                        </span>
-                        {locked && !hasConnected && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BAE6FD] text-[#0369A1]">
-                            <Lock className="h-2.5 w-2.5" />
-                            Mythos
-                          </span>
-                        )}
+                          {hasConnected && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857]">
+                              {platformConns.length} kênh
+                            </span>
+                          )}
+                          {locked && !hasConnected && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BAE6FD] text-[#0369A1]">
+                              <Lock className="h-2.5 w-2.5" />
+                              Mythos
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <p className="text-xs text-[#64748B]">{platform.description}</p>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleOneClickConnect(platform)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg text-xs font-semibold px-3.5 py-2 cursor-pointer transition-colors ${
-                        locked
-                          ? 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#0284C7]'
-                          : hasConnected
-                            ? 'border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1]'
-                            : 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
-                      }`}
-                    >
-                      {locked ? (
-                        <>
-                          <Lock className="h-3.5 w-3.5" />
-                          Mở với Mythos
-                        </>
-                      ) : hasConnected ? (
-                        <>
-                          <Plus className="h-3.5 w-3.5" />
-                          Thêm tài khoản / trang
-                        </>
-                      ) : platform.oauth.configured &&
-                        platform.oauth.autoConnectType === 'oauth' ? (
-                        <>
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          {platform.oauth.buttonLabel}
-                        </>
-                      ) : (
-                        <>
-                          <Plug className="h-3.5 w-3.5" />
-                          {platform.oauth.buttonLabel}
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
+                  {/* Short Eligibility + Description */}
+                  <p className="text-[11px] font-medium text-[#0369A1] bg-[#EFF6FF] border border-[#BAE6FD] rounded-md px-2 py-1 line-clamp-1">
+                    {platform.oauth.accountEligibilityNote}
+                  </p>
+                  <p className="text-xs text-[#64748B] leading-relaxed line-clamp-2">
+                    {platform.description}
+                  </p>
 
-                {/* Multi-Asset Sub-list: Every Fanpage / Shop / Sheet / Gmail under this Platform */}
-                {hasConnected && (
-                  <div className="sm:pl-[54px] space-y-2">
+                  {/* Compact Multi-Asset List inside Card */}
+                  {hasConnected && (
                     <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] divide-y divide-[#E2E8F0] overflow-hidden">
                       {platformConns.map((conn) => (
-                        <div key={conn.id} className="p-3 space-y-2 bg-white">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold text-[#0F172A]">
-                                  {conn.accountLabel}
-                                </span>
-                                <span
-                                  className={`inline-flex items-center gap-1 rounded-full border text-[10px] font-bold px-2 py-0.5 ${
-                                    conn.isPaused
-                                      ? 'bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]'
-                                      : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                                  }`}
-                                >
-                                  {conn.isPaused ? 'Tạm dừng' : 'Đang chạy'}
-                                </span>
-                                <span className="font-mono text-[10px] text-[#94A3B8]">
-                                  {conn.id}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-[#64748B]">
-                                {conn.assignedAgentIds.length > 0
-                                  ? `${conn.assignedAgentIds.length} nhân sự trực (${conn.assignedAgentIds.join(', ')})`
-                                  : 'Chưa gán nhân sự trực tiếp · Có thể gắn trong Template Bước 3'}
-                              </p>
+                        <div key={conn.id} className="px-2.5 py-2 bg-white space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`h-2 w-2 rounded-full shrink-0 ${
+                                  conn.isPaused ? 'bg-[#D97706]' : 'bg-[#059669]'
+                                }`}
+                                title={conn.isPaused ? 'Đang tạm dừng' : 'Đang chạy'}
+                              />
+                              <span
+                                className="text-xs font-semibold text-[#0F172A] truncate"
+                                title={conn.accountLabel}
+                              >
+                                {conn.accountLabel}
+                              </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1 shrink-0">
+                              {conn.widgetSnippet && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopySnippet(conn.id, conn.widgetSnippet || '')
+                                  }
+                                  className="p-1 rounded border border-[#BAE6FD] bg-[#EFF6FF] text-[#0284C7] cursor-pointer"
+                                  title="Copy mã nhúng"
+                                >
+                                  {copiedWidgetId === conn.id ? (
+                                    <Check className="h-3 w-3" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                </button>
+                              )}
                               <Link
                                 href={`/workspace/kenh-ket-noi/${encodeURIComponent(conn.id)}`}
-                                className="inline-flex items-center gap-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-3 py-1.5"
+                                className="rounded-md bg-[#EFF6FF] border border-[#BAE6FD] hover:bg-[#E0F2FE] text-[#0369A1] text-[11px] font-semibold px-2 py-0.5"
                               >
                                 Quản lý
-                                <ArrowRight className="h-3.5 w-3.5" />
                               </Link>
                               <button
                                 type="button"
                                 onClick={() => handleDisconnect(conn)}
-                                className="p-1.5 rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#DC2626] hover:border-[#FECACA] cursor-pointer"
-                                title="Ngắt kết nối kênh này"
+                                className="p-1 rounded border border-[#E2E8F0] text-[#94A3B8] hover:text-[#DC2626] hover:border-[#FECACA] cursor-pointer"
+                                title="Ngắt kết nối"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-3 w-3" />
                               </button>
                             </div>
                           </div>
-
-                          {conn.widgetSnippet && (
-                            <div className="rounded-md border border-[#BAE6FD] bg-[#EFF6FF] px-3 py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <code className="text-[11px] font-mono text-[#0F172A] truncate">
-                                {conn.widgetSnippet}
-                              </code>
-                              <button
-                                type="button"
-                                onClick={() => handleCopySnippet(conn.id, conn.widgetSnippet || '')}
-                                className="inline-flex items-center gap-1 rounded bg-white border border-[#BAE6FD] px-2 py-0.5 text-[11px] font-semibold text-[#0284C7] cursor-pointer shrink-0 self-start sm:self-auto"
-                              >
-                                {copiedWidgetId === conn.id ? (
-                                  <>
-                                    <Check className="h-3 w-3" />
-                                    Đã copy
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3" />
-                                    Copy mã nhúng
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          )}
                         </div>
                       ))}
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
+
+                {/* Card Footer CTA */}
+                <button
+                  type="button"
+                  onClick={() => handleOneClickConnect(platform)}
+                  className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold px-3 py-2 cursor-pointer transition-colors ${
+                    locked
+                      ? 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#0284C7]'
+                      : hasConnected
+                        ? 'border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1]'
+                        : 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
+                  }`}
+                >
+                  {locked ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      Mở với Mythos
+                    </>
+                  ) : hasConnected ? (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      Thêm tài khoản / trang
+                    </>
+                  ) : platform.oauth.configured &&
+                    platform.oauth.autoConnectType === 'oauth' ? (
+                    <>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {platform.oauth.buttonLabel}
+                    </>
+                  ) : (
+                    <>
+                      <Plug className="h-3.5 w-3.5" />
+                      {platform.oauth.buttonLabel}
+                    </>
+                  )}
+                </button>
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
       {/* Next Step Banner */}
-      <div className="rounded-xl border border-[#BAE6FD] bg-[#EFF6FF] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rounded-xl border border-[#BAE6FD] bg-[#EFF6FF] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="text-xs text-[#0369A1]">
-          <strong>Bước tiếp theo:</strong> Chọn các vị trí Nhân sự AI và tích chọn kênh phụ trách
-          (1 nhân sự có thể trực nhiều nền tảng cùng lúc).
+          <strong>Bước tiếp theo:</strong> Chọn các vị trí Nhân sự AI và tích chọn kênh/Fanpage phụ
+          trách.
         </p>
         <Link
           href="/workspace/nhan-su"

@@ -352,7 +352,7 @@ export async function upsertClientConnection(input: {
   const normalizedProviderAccountId = input.providerAccountId?.trim() || undefined;
   const trimmedLabel = input.accountLabel.trim();
 
-  // Multi-Asset lookup: match by exact providerAccountId if present, else by accountLabel (unless createNew is requested)
+  // Multi-Asset lookup: match by exact providerAccountId first, then fallback to exact accountLabel (unless createNew is requested)
   let existing: StoredPlatformConnection | null = null;
   if (normalizedProviderAccountId) {
     existing = await col.findOne({
@@ -360,7 +360,8 @@ export async function upsertClientConnection(input: {
       platformId: platform.id,
       providerAccountId: normalizedProviderAccountId,
     });
-  } else if (!input.createNew) {
+  }
+  if (!existing && !input.createNew) {
     existing = await col.findOne({
       userId: input.user.id,
       platformId: platform.id,
