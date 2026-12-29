@@ -11,6 +11,7 @@ import {
   Minus,
   ShieldAlert,
   Plus,
+  Save,
 } from 'lucide-react';
 import type { DynamicAgentRole, PlatformConnection, WorkflowNode } from '@/lib/cmsStore';
 import type { KnowledgeDoc } from '@/lib/saasStore';
@@ -32,6 +33,8 @@ export function WorkflowNodeInspector({
   knowledgeDocs,
   onChangeConfig,
   onQuickCreateCustomDoc,
+  onSaveNow,
+  saving,
   onClose,
 }: {
   node: WorkflowNode;
@@ -40,6 +43,8 @@ export function WorkflowNodeInspector({
   knowledgeDocs: KnowledgeDoc[];
   onChangeConfig: (nextCfg: WorkflowAgentNodeConfig) => void;
   onQuickCreateCustomDoc: (title: string, content: string, agentId: string) => Promise<string | null>;
+  onSaveNow?: () => void;
+  saving?: boolean;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'custom' | 'docs' | 'tools' | 'channels'>('custom');
@@ -548,6 +553,28 @@ export function WorkflowNodeInspector({
           </div>
         )}
       </div>
+
+      {/* Sticky Save Footer */}
+      {onSaveNow && (
+        <div className="px-3.5 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] px-3 py-1.5 text-xs font-semibold text-[#475569] cursor-pointer"
+          >
+            Đóng
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onSaveNow}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white px-3.5 py-1.5 text-xs font-bold cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saving ? 'Đang lưu...' : 'Lưu template ngay'}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

@@ -23,6 +23,7 @@ import {
   ChevronDown,
   ChevronRight,
   SlidersHorizontal,
+  Pencil,
 } from 'lucide-react';
 import { DEPARTMENTS } from '@/data/agents';
 import type {
@@ -208,6 +209,8 @@ export function AgentWorkflowCanvas({
 
   // Create template modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [showBlueprintsMenu, setShowBlueprintsMenu] = useState(false);
   const [newTplName, setNewTplName] = useState('');
   const [newTplDesc, setNewTplDesc] = useState('');
   const [newTplBlueprint, setNewTplBlueprint] = useState<
@@ -393,7 +396,7 @@ export function AgentWorkflowCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSaveTemplate = async (overrideScope?: TemplateScopePayload) => {
+  const handleSaveTemplate = useCallback(async (overrideScope?: TemplateScopePayload) => {
     setSaving(true);
     setNotice('');
     setSaveError('');
@@ -433,13 +436,15 @@ export function AgentWorkflowCanvas({
         setActiveTemplateId(saved.id);
         setNodes(saved.nodes ?? []);
         setEdges(saved.edges ?? []);
+        setTargetConnectionIds(saved.targetConnectionIds ?? []);
         setTemplates((prev) => {
           const exists = prev.some((t) => t.id === saved.id);
           return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
         });
         setIsDirty(false);
+        setEditingName(false);
         syncTemplateUrl(saved.id);
-        setNotice(`Đã lưu trọn vẹn "${saved.name}" (Node + Nền tảng + Điều kiện)!`);
+        setNotice(`Đã lưu trọn vẹn "${saved.name}"!`);
         setTimeout(() => setNotice(''), 3500);
       } else {
         setSaveError(data.error || `Lưu thất bại (HTTP ${res.status}). Vui lòng thử lại.`);
@@ -449,7 +454,31 @@ export function AgentWorkflowCanvas({
     } finally {
       setSaving(false);
     }
-  };
+  }, [
+    activeTemplateId,
+    allowedDocIds,
+    connections,
+    docScopeMode,
+    edges,
+    nodes,
+    operatingSchedule,
+    syncTemplateUrl,
+    targetConnectionIds,
+    templateDesc,
+    templateName,
+  ]);
+
+  // Support Ctrl+S / Cmd+S to save canvas immediately
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!saving) void handleSaveTemplate();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSaveTemplate, saving]);
 
   const handleCreateTemplate = async (e: FormEvent) => {
     e.preventDefault();
@@ -629,14 +658,14 @@ export function AgentWorkflowCanvas({
 
   return (
     <div className="h-full w-full flex flex-col bg-[#F8FAFC] overflow-hidden">
-      {/* Slim 50px Studio Top Bar with Multi-Template Switcher */}
-      <div className="h-[50px] shrink-0 border-b border-[#E2E8F0] bg-white px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-        {/* Left: Palette toggle + Template Switcher + New Template */}
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* Compact Non-Overflowing Studio Top Bar (Save & Run ALWAYS visible!) */}
+      <div className="min-h-[48px] shrink-0 border-b border-[#E2E8F0] bg-white px-2.5 sm:px-3 py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 relative z-30">
+        {/* Left: Palette toggle + Template Switcher + Compact Actions */}
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => setPaletteOpen((v) => !v)}
-            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
+            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer shrink-0"
             title={paletteOpen ? 'Ẩn kho khối' : 'Mở kho khối'}
           >
             {paletteOpen ? (
@@ -646,54 +675,105 @@ export function AgentWorkflowCanvas({
             )}
           </button>
 
-          {/* Template Switcher Dropdown */}
-          <select
-            aria-label="Chọn template sơ đồ"
-            value={activeTemplateId}
-            onChange={(e) => {
-              const found = templates.find((t) => t.id === e.target.value);
-              if (found) selectTemplateIntoEditor(found);
-            }}
-            className="max-w-[190px] rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
-          >
-            {templates.length === 0 ? (
-              <option value="">Bản nháp mới (chưa lưu)</option>
-            ) : (
-              templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.isRunning ? '● ' : ''}
-                  {t.name}
-                </option>
-              ))
-            )}
-          </select>
+          {editingName ? (
+            <div className="flex items-center gap-1 min-w-0">
+              <input
+                type="text"
+                autoFocus
+                value={templateName}
+                onChange={(e) => {
+                  setTemplateName(e.target.value);
+                  setIsDirty(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') setEditingName(false);
+                }}
+                onBlur={() => setEditingName(false)}
+                placeholder="Đặt tên template..."
+                className="w-44 sm:w-52 rounded-md border border-[#0284C7] focus:outline-none bg-white px-2 py-1 text-xs font-semibold text-[#0F172A]"
+              />
+            </div>
+          ) : (
+            <select
+              aria-label="Chọn template sơ đồ"
+              value={activeTemplateId}
+              onChange={(e) => {
+                const found = templates.find((t) => t.id === e.target.value);
+                if (found) selectTemplateIntoEditor(found);
+              }}
+              className="min-w-[120px] max-w-[180px] sm:max-w-[230px] truncate rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1.5 text-xs font-semibold text-[#0F172A]"
+            >
+              {templates.length === 0 ? (
+                <option value="">Bản nháp mới (chưa lưu)</option>
+              ) : (
+                templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.isRunning ? '● ' : ''}
+                    {t.name}
+                  </option>
+                ))
+              )}
+            </select>
+          )}
 
-          {/* Inline Editable Name */}
-          <input
-            type="text"
-            value={templateName}
-            onChange={(e) => {
-              setTemplateName(e.target.value);
-              setIsDirty(true);
-            }}
-            placeholder="Đặt tên template..."
-            className="hidden lg:block w-44 rounded-md border border-[#E2E8F0] focus:border-[#0284C7] focus:outline-none bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A]"
-          />
+          <button
+            type="button"
+            onClick={() => setEditingName((v) => !v)}
+            className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:border-[#0284C7] text-[#475569] hover:text-[#0284C7] cursor-pointer shrink-0"
+            title="Đổi tên template"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
 
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] px-2.5 py-1.5 text-[11px] font-semibold text-[#0369A1] cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] px-2 py-1.5 text-[11px] font-semibold text-[#0369A1] cursor-pointer whitespace-nowrap shrink-0"
+            title="Tạo template mới"
           >
             <FolderPlus className="h-3.5 w-3.5" />
-            <span>Tạo mới</span>
+            <span className="hidden md:inline">Mới</span>
           </button>
+
+          {/* Compact Starter Blueprints Popover */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowBlueprintsMenu((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0284C7] px-2 py-1.5 text-[11px] font-semibold text-[#475569] cursor-pointer whitespace-nowrap"
+              title="Áp nhanh mẫu sơ đồ gợi ý"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#0284C7]" />
+              <span className="hidden xl:inline">Mẫu</span>
+            </button>
+            {showBlueprintsMenu && (
+              <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl border border-[#CBD5E1] bg-white p-1.5 z-50 space-y-1">
+                <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                  Áp nhanh sơ đồ mẫu
+                </p>
+                {STARTER_BLUEPRINTS.map((bp) => (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() => {
+                      applyBlueprint(bp.id);
+                      setShowBlueprintsMenu(false);
+                    }}
+                    className="w-full text-left rounded-lg px-2.5 py-2 hover:bg-[#EFF6FF] cursor-pointer"
+                  >
+                    <span className="block text-xs font-semibold text-[#0F172A]">{bp.label}</span>
+                    <span className="block text-[10px] text-[#64748B]">{bp.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {activeTemplateId && (
             <button
               type="button"
               onClick={handleDeleteActiveTemplate}
-              className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:text-[#DC2626] hover:border-[#FECACA] text-[#64748B] cursor-pointer"
+              className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:text-[#DC2626] hover:border-[#FECACA] text-[#64748B] cursor-pointer shrink-0"
               title="Xóa template đang chọn"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -701,49 +781,17 @@ export function AgentWorkflowCanvas({
           )}
         </div>
 
-        {/* Right: Quick Blueprints + Layout + Save + Run Page Link */}
+        {/* Right: ALWAYS-VISIBLE Scope + Primary Save + Run */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="hidden xl:flex items-center gap-1 mr-1">
-            <Sparkles className="h-3 w-3 text-[#0284C7]" />
-            {STARTER_BLUEPRINTS.map((bp) => (
-              <button
-                key={bp.id}
-                type="button"
-                onClick={() => applyBlueprint(bp.id)}
-                className="rounded border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0284C7] px-2 py-1 text-[10px] font-semibold text-[#475569] cursor-pointer whitespace-nowrap"
-              >
-                {bp.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleAutoLayout}
-            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
-            title="Tự sắp xếp ngay ngắn"
-          >
-            <LayoutGrid className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={triggerFit}
-            className="p-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0284C7] cursor-pointer"
-            title="Thu phóng vừa khung"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-          </button>
-
           <button
             type="button"
             onClick={() => setShowScopeModal(true)}
-            className="inline-flex items-center gap-1 rounded-md border border-[#0284C7] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1] px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
-            title="Chọn 1 hoặc nhiều Fanpage/Shop và bộ tài liệu SOP áp dụng cho Template này"
+            className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1] px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            title="Chọn Fanpage/Shop và bộ tài liệu SOP áp dụng cho Template này"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>
-              Phạm vi: {targetConnectionIds.length} kênh ·{' '}
+              {targetConnectionIds.length} kênh ·{' '}
               {docScopeMode === 'selected' ? `${allowedDocIds.length} SOP` : 'All SOP'}
             </span>
           </button>
@@ -752,23 +800,24 @@ export function AgentWorkflowCanvas({
             type="button"
             disabled={saving}
             onClick={() => handleSaveTemplate()}
-            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap ${
               isDirty
                 ? 'bg-[#D97706] hover:bg-[#B45309] text-white'
                 : 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
             }`}
+            title="Lưu toàn bộ thay đổi trên Canvas (Ctrl+S / Cmd+S)"
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Đang lưu...' : isDirty ? 'Lưu thay đổi*' : 'Đã lưu'}
+            <span>{saving ? 'Đang lưu...' : isDirty ? 'Lưu*' : 'Lưu'}</span>
           </button>
 
           <Link
             href="/workspace/van-hanh"
             className="inline-flex items-center gap-1 rounded-md border border-[#059669] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-            title="Sang mục 4 để chọn và chạy các template"
+            title="Sang Bước 4 để bật chạy template"
           >
             <Play className="h-3 w-3" />
-            <span className="hidden sm:inline">Chạy (Mục 4)</span>
+            <span>Chạy</span>
           </Link>
         </div>
       </div>
@@ -1445,6 +1494,8 @@ export function AgentWorkflowCanvas({
                     );
                     setIsDirty(true);
                   }}
+                  onSaveNow={() => handleSaveTemplate()}
+                  saving={saving}
                   onClose={() => setSelectedNodeId(null)}
                 />
               );
@@ -1465,6 +1516,8 @@ export function AgentWorkflowCanvas({
                   );
                   setIsDirty(true);
                 }}
+                onSaveNow={() => handleSaveTemplate()}
+                saving={saving}
                 onQuickCreateCustomDoc={async (title, content, agentId) => {
                   const res = await fetch('/api/workspace/state', {
                     method: 'PATCH',
@@ -1518,6 +1571,14 @@ export function AgentWorkflowCanvas({
               title="Phóng to"
             >
               <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleAutoLayout}
+              className="p-1 hover:text-[#0284C7] cursor-pointer"
+              title="Tự sắp xếp sơ đồ ngay ngắn"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
