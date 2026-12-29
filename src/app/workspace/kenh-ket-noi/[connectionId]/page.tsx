@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { PlatformLogo } from '@/components/shared/PlatformLogo';
 import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
+import { PlatformLiveHub } from '@/components/workspace/PlatformLiveHub';
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider';
 import type {
   DynamicAgentRole,
@@ -44,7 +45,7 @@ import type {
 import { SCHEDULED_TASK_TYPE_LABELS } from '@/lib/governance';
 import type { KnowledgeDoc } from '@/lib/saasStore';
 
-type TabKey = 'permissions' | 'data' | 'agents' | 'activity';
+type TabKey = 'live' | 'permissions' | 'data' | 'agents' | 'activity';
 
 interface PlatformDetailResponse {
   connection: PlatformConnection;
@@ -68,7 +69,7 @@ export default function PlatformManagePage() {
   const { user } = useWorkspace();
   const connectionId = params?.connectionId || '';
 
-  const [tab, setTab] = useState<TabKey>('permissions');
+  const [tab, setTab] = useState<TabKey>('live');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -467,15 +468,16 @@ export default function PlatformManagePage() {
         </div>
       )}
 
-      {/* 4-Tab Bar */}
+      {/* 5-Tab Bar with Live Hub Default */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[#E2E8F0] pb-2">
         {(
           [
+            { key: 'live', label: 'Dữ liệu thực & Thao tác', icon: PlayCircle },
             { key: 'permissions', label: 'Quyền hạn & Kênh', icon: Shield },
-            { key: 'data', label: 'Dữ liệu & Thao tác', icon: Database },
+            { key: 'data', label: 'SOP & Bảo mật', icon: Database },
             {
               key: 'agents',
-              label: `Nhân sự AI phụ trách (${assignedAgentIds.length})`,
+              label: `Nhân sự AI (${assignedAgentIds.length})`,
               icon: Bot,
             },
             {
@@ -504,6 +506,15 @@ export default function PlatformManagePage() {
           );
         })}
       </div>
+
+      {/* TAB 0 (DEFAULT): LIVE DATA & MANUAL CONTROL HUB */}
+      {tab === 'live' && (
+        <PlatformLiveHub
+          connection={connection}
+          platformFamily={platformFamily}
+          reconnectUrl={oauthInfo?.startUrl}
+        />
+      )}
 
       {/* TAB 1: PERMISSIONS & CHANNEL GUARDRAILS */}
       {tab === 'permissions' && (

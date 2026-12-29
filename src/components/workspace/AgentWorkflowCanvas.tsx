@@ -468,6 +468,14 @@ export function AgentWorkflowCanvas({
     ];
     const laidOut = computeAutoLayout(next, edges);
     setNodes(laidOut);
+    if (kind === 'platform') {
+      const matchedConn = connections.find((c) => c.id === refId);
+      if (matchedConn) {
+        setTargetConnectionIds((prev) =>
+          prev.includes(matchedConn.id) ? prev : [...prev, matchedConn.id]
+        );
+      }
+    }
     triggerFit();
   };
 
@@ -748,24 +756,62 @@ export function AgentWorkflowCanvas({
                     </Link>
                   </div>
                 ) : (
-                  connections.map((c) => {
-                    const exists = nodes.some((n) => n.id === `plt-${c.platformId}`);
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        disabled={exists}
-                        onClick={() => addNodeToCanvas('platform', c.platformId)}
-                        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0284C7] disabled:opacity-40 px-2.5 py-2 text-left text-xs cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 min-w-0 font-semibold text-[#0F172A]">
-                          <PlatformLogo slugOrId={c.platformName || c.platformId} size={24} />
-                          <span className="leading-snug">{c.platformName}</span>
+                  Array.from(
+                    connections.reduce((map, c) => {
+                      const key = c.platformName || c.platformId;
+                      const list = map.get(key) ?? [];
+                      list.push(c);
+                      map.set(key, list);
+                      return map;
+                    }, new Map<string, PlatformConnection[]>())
+                  ).map(([platName, items]) => (
+                    <div
+                      key={platName}
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden"
+                    >
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1.5 border-b border-[#E2E8F0]">
+                        <span className="flex items-center gap-1.5 min-w-0 text-[10px] font-bold text-[#334155]">
+                          <PlatformLogo slugOrId={platName} size={16} />
+                          <span className="truncate">{platName}</span>
                         </span>
-                        <Plus className="h-3.5 w-3.5 text-[#0284C7] shrink-0" />
-                      </button>
-                    );
-                  })
+                        <span className="font-mono text-[10px] font-semibold text-[#0369A1] bg-white border border-[#E2E8F0] px-1.5 rounded">
+                          {items.length}
+                        </span>
+                      </div>
+                      <div className="p-1.5 space-y-1 bg-white">
+                        {items.map((c) => {
+                          const exists = nodes.some(
+                            (n) => n.kind === 'platform' && (n.refId === c.id || n.id === `plt-${c.id}`)
+                          );
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              disabled={exists}
+                              onClick={() => addNodeToCanvas('platform', c.id)}
+                              className="w-full flex items-center justify-between gap-2 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:border-[#0284C7] disabled:opacity-40 px-2 py-1.5 text-left cursor-pointer"
+                              title={`${c.platformName}: ${c.accountLabel}`}
+                            >
+                              <span className="min-w-0">
+                                <span className="flex items-center gap-1.5 text-[11px] font-bold text-[#0F172A]">
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                      c.isPaused ? 'bg-[#D97706]' : 'bg-[#059669]'
+                                    }`}
+                                  />
+                                  <span className="truncate">{c.accountLabel}</span>
+                                </span>
+                                <span className="block font-mono text-[9px] text-[#64748B] truncate">
+                                  {c.id}
+                                </span>
+                              </span>
+                              <Plus className="h-3.5 w-3.5 text-[#0284C7] shrink-0" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
                 )
               ) : groupedDepartments.length === 0 ? (
                 <p className="p-3 text-center text-[11px] text-[#64748B]">
@@ -1005,8 +1051,12 @@ export function AgentWorkflowCanvas({
             {nodes.map((node) => {
               const isPlatform = node.kind === 'platform';
               const conn = isPlatform
-                ? connections.find((c) => c.platformId === node.refId)
+                ? connections.find((c) => c.id === node.refId || c.platformId === node.refId)
                 : undefined;
+              const siblingConns =
+                isPlatform && conn
+                  ? connections.filter((c) => c.platformId === conn.platformId)
+                  : [];
               const agent = !isPlatform ? agents.find((a) => a.id === node.refId) : undefined;
               const isSource = connectingFromId === node.id;
               const canBeTarget = Boolean(
@@ -1065,14 +1115,45 @@ export function AgentWorkflowCanvas({
                         />
                       )}
                       <div className="min-w-0">
-                        <p className="font-mono text-[9px] font-bold text-[#0369A1] leading-none">
-                          {isPlatform ? 'KÊNH KẾT NỐI' : node.refId}
+                        <p className="font-mono text-[9px] font-bold text-[#0369A1] leading-none truncate">
+                          {isPlatform ? conn?.platformName || 'KÊNH KẾT NỐI' : node.refId}
                         </p>
-                        <p className="text-[11px] font-bold text-[#0F172A] leading-tight line-clamp-2 mt-0.5">
-                          {isPlatform
-                            ? conn?.platformName || node.refId
-                            : agent?.title || node.refId}
-                        </p>
+                        {isPlatform && siblingConns.length > 1 ? (
+                          <select
+                            data-canvas-ui
+                            value={conn?.id || ''}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              const nextConnId = e.target.value;
+                              setNodes((prev) =>
+                                prev.map((n) =>
+                                  n.id === node.id ? { ...n, refId: nextConnId } : n
+                                )
+                              );
+                              setTargetConnectionIds((prev) =>
+                                Array.from(
+                                  new Set([
+                                    ...prev.filter((id) => id !== conn?.id),
+                                    nextConnId,
+                                  ])
+                                )
+                              );
+                            }}
+                            className="mt-0.5 w-full max-w-[130px] rounded border border-[#BAE6FD] bg-white px-1 py-0.5 text-[10px] font-bold text-[#0F172A] cursor-pointer"
+                          >
+                            {siblingConns.map((sc) => (
+                              <option key={sc.id} value={sc.id}>
+                                {sc.accountLabel}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <p className="text-[11px] font-bold text-[#0F172A] leading-tight line-clamp-2 mt-0.5">
+                            {isPlatform
+                              ? conn?.accountLabel || conn?.platformName || node.refId
+                              : agent?.title || node.refId}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <button

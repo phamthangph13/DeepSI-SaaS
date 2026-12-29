@@ -274,8 +274,10 @@ export default function WorkspaceRunTemplatesPage() {
     const node = tpl.nodes.find((n) => n.id === nodeId);
     if (!node) return nodeId;
     if (node.kind === 'platform') {
-      const c = connections.find((item) => item.platformId === node.refId);
-      return c?.platformName || node.refId;
+      const c = connections.find(
+        (item) => item.id === node.refId || item.platformId === node.refId
+      );
+      return c ? `${c.accountLabel} (${c.platformName})` : node.refId;
     }
     const ag = agents.find((item) => item.id === node.refId);
     return ag ? `${ag.id} (${ag.title})` : node.refId;
