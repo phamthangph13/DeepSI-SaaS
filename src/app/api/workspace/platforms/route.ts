@@ -9,6 +9,7 @@ import {
   upsertClientConnection,
 } from '@/lib/cmsStore';
 import { generateWidgetSnippet, getPlatformOAuthDescriptor } from '@/lib/platformOAuth';
+import { getPlatformRedirectUri } from '@/lib/platformOAuthCallback';
 
 function getAppOrigin(request: Request): string {
   if (process.env.NEXT_PUBLIC_APP_URL) {
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
         oauth: {
           ...oauth,
           startUrl: `/api/workspace/platforms/oauth/${encodeURIComponent(p.id)}`,
-          callbackUrl: `${origin}/api/workspace/platforms/oauth/callback`,
+          callbackUrl: getPlatformRedirectUri(origin, oauth.provider),
         },
       };
     });

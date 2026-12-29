@@ -1,0 +1,334 @@
+import crypto from 'node:crypto';
+import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
+import { requireApiAuth } from '@/lib/auth';
+import { listPlatforms, upsertClientConnection } from '@/lib/cmsStore';
+import {
+  encryptTokenPayload,
+  getPlatformOAuthDescriptor,
+  type OAuthProviderKey,
+} from '@/lib/platformOAuth';
+
+export const PLATFORM_OAUTH_COOKIE = 'deepsi_platform_oauth';
+
+export function getAppOrigin(request: Request): string {
+  if (process.env.NEXT_PUBLIC_APP_URL) {
+    return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
+  }
+  return new URL(request.url).origin;
+}
+
+export function getPlatformRedirectUri(origin: string, provider: OAuthProviderKey): string {
+  if (provider === 'google-sheets' || provider === 'google-mail') {
+    return `${origin}/api/auth/oauth/google/callback`;
+  }
+  if (provider === 'facebook') {
+    return `${origin}/api/auth/oauth/facebook/callback`;
+  }
+  return `${origin}/api/workspace/platforms/oauth/callback`;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function hasMatchingPlatformOAuthState(returnedState: string): Promise<boolean> {
+  if (!returnedState) return false;
+  const cookieStore = await cookies();
+  const raw = cookieStore.get(PLATFORM_OAUTH_COOKIE)?.value;
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof parsed.state === 'string' && safeEqual(parsed.state, returnedState);
+  } catch {
+    return false;
+  }
+}
+
+export async function handlePlatformOAuthCallback(request: Request): Promise<NextResponse> {
+  const origin = getAppOrigin(request);
+  const auth = await requireApiAuth();
+  if (!auth.ok) {
+    return NextResponse.redirect(`${origin}/dang-nhap?next=%2Fworkspace%2Fkenh-ket-noi`);
+  }
+
+  const reqUrl = new URL(request.url);
+  const code = reqUrl.searchParams.get('code') || reqUrl.searchParams.get('auth_code') || '';
+  const state = reqUrl.searchParams.get('state') || '';
+  const shopId = reqUrl.searchParams.get('shop_id') || '';
+  const oauthError = reqUrl.searchParams.get('error');
+
+  const cookieStore = await cookies();
+  const rawStateCookie = cookieStore.get(PLATFORM_OAUTH_COOKIE)?.value;
+
+  const failRedirect = (reason: string) => {
+    const res = NextResponse.redirect(
+      `${origin}/workspace/kenh-ket-noi?oauthError=${encodeURIComponent(reason)}`
+    );
+    res.cookies.delete(PLATFORM_OAUTH_COOKIE);
+    return res;
+  };
+
+  if (oauthError) return failRedirect(oauthError);
+  if (!code || !rawStateCookie) return failRedirect('missing_code_or_state');
+
+  let saved: {
+    state: string;
+    platformId: string;
+    provider: OAuthProviderKey;
+    codeVerifier?: string;
+    userId: string;
+  };
+  try {
+    saved = JSON.parse(rawStateCookie);
+  } catch {
+    return failRedirect('invalid_state');
+  }
+
+  if (!safeEqual(saved.state, state) || !saved.platformId || saved.userId !== auth.user.id) {
+    return failRedirect('state_mismatch');
+  }
+
+  const platforms = await listPlatforms();
+  const platform = platforms.find((p) => p.id === saved.platformId && p.enabled);
+  if (!platform) return failRedirect('platform_unavailable');
+
+  const descriptor = getPlatformOAuthDescriptor(platform.slug);
+  const redirectUri = getPlatformRedirectUri(origin, saved.provider);
+
+  try {
+    let accountLabel = `${platform.name} (${auth.user.businessName})`;
+    let providerAccountId = '';
+    let webhookSubscribed = false;
+    let tokenExpiresAt: string | undefined;
+    let tokenBundle: Record<string, unknown> = {};
+
+    if (saved.provider === 'facebook') {
+      const appId = process.env.FACEBOOK_APP_ID || '';
+      const appSecret = process.env.FACEBOOK_APP_SECRET || '';
+      const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
+      tokenUrl.searchParams.set('client_id', appId);
+      tokenUrl.searchParams.set('client_secret', appSecret);
+      tokenUrl.searchParams.set('redirect_uri', redirectUri);
+      tokenUrl.searchParams.set('code', code);
+
+      const tokenRes = await fetch(tokenUrl.toString());
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('facebook_token_exchange_failed');
+      }
+
+      const pagesRes = await fetch(
+        `https://graph.facebook.com/v21.0/me/accounts?access_token=${encodeURIComponent(tokenJson.access_token)}`
+      );
+      const pagesJson = await pagesRes.json();
+      const firstPage = Array.isArray(pagesJson.data) ? pagesJson.data[0] : null;
+
+      if (firstPage?.id && firstPage?.access_token) {
+        accountLabel = firstPage.name || `Facebook Page #${firstPage.id}`;
+        providerAccountId = String(firstPage.id);
+        tokenBundle = {
+          userAccessToken: tokenJson.access_token,
+          pageId: firstPage.id,
+          pageAccessToken: firstPage.access_token,
+          pagesCount: pagesJson.data.length,
+        };
+        const subRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(firstPage.id)}/subscribed_apps`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              subscribed_fields: 'messages,messaging_postbacks,feed',
+              access_token: firstPage.access_token,
+            }),
+          }
+        );
+        webhookSubscribed = subRes.ok;
+      } else {
+        tokenBundle = { userAccessToken: tokenJson.access_token };
+      }
+      if (typeof tokenJson.expires_in === 'number') {
+        tokenExpiresAt = new Date(Date.now() + tokenJson.expires_in * 1000).toISOString();
+      }
+    } else if (saved.provider === 'instagram') {
+      const igAppId = process.env.INSTAGRAM_APP_ID || '';
+      const igAppSecret = process.env.INSTAGRAM_APP_SECRET || '';
+      const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: igAppId,
+          client_secret: igAppSecret,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+          code,
+        }),
+      });
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('instagram_token_exchange_failed');
+      }
+      const meRes = await fetch(
+        `https://graph.instagram.com/me?fields=id,username&access_token=${encodeURIComponent(tokenJson.access_token)}`
+      );
+      const meJson = await meRes.json().catch(() => ({}));
+      accountLabel = meJson.username ? `@${meJson.username}` : 'Instagram Creator';
+      providerAccountId = String(meJson.id || tokenJson.user_id || '');
+      webhookSubscribed = true;
+      tokenBundle = { accessToken: tokenJson.access_token, userId: providerAccountId };
+    } else if (saved.provider === 'zalo') {
+      const appId = process.env.ZALO_APP_ID || '';
+      const appSecret = process.env.ZALO_APP_SECRET || '';
+      const tokenRes = await fetch('https://oauth.zaloapp.com/v4/oa/access_token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          secret_key: appSecret,
+        },
+        body: new URLSearchParams({
+          app_id: appId,
+          code,
+          code_verifier: saved.codeVerifier || '',
+          grant_type: 'authorization_code',
+        }),
+      });
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('zalo_token_exchange_failed');
+      }
+
+      const oaRes = await fetch('https://openapi.zalo.me/v2.0/oa/getoa', {
+        headers: { access_token: tokenJson.access_token },
+      });
+      const oaJson = await oaRes.json().catch(() => ({}));
+      accountLabel = oaJson?.data?.name || 'Zalo Official Account';
+      providerAccountId = oaJson?.data?.oa_id ? String(oaJson.data.oa_id) : '';
+      webhookSubscribed = true;
+      tokenExpiresAt = new Date(Date.now() + 25 * 3600 * 1000).toISOString();
+      tokenBundle = {
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token,
+      };
+    } else if (saved.provider === 'google-sheets' || saved.provider === 'google-mail') {
+      const clientId = process.env.GOOGLE_CLIENT_ID || '';
+      const clientSecret = process.env.GOOGLE_CLIENT_SECRET || '';
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('google_token_exchange_failed');
+      }
+
+      const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      const userJson = await userRes.json().catch(() => ({}));
+      accountLabel = userJson.email || auth.user.email;
+      providerAccountId = userJson.sub || '';
+      webhookSubscribed = true;
+      if (typeof tokenJson.expires_in === 'number') {
+        tokenExpiresAt = new Date(Date.now() + tokenJson.expires_in * 1000).toISOString();
+      }
+      tokenBundle = {
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token,
+      };
+    } else if (saved.provider === 'shopee') {
+      const partnerId = Number(process.env.SHOPEE_PARTNER_ID || 0);
+      const partnerKey = process.env.SHOPEE_PARTNER_KEY || '';
+      const host = process.env.SHOPEE_API_HOST || 'https://partner.shopeemobile.com';
+      const apiPath = '/api/v2/auth/token/get';
+      const timestamp = Math.floor(Date.now() / 1000);
+      const sign = crypto
+        .createHmac('sha256', partnerKey)
+        .update(`${partnerId}${apiPath}${timestamp}`)
+        .digest('hex');
+
+      const tokenRes = await fetch(
+        `${host}${apiPath}?partner_id=${partnerId}&timestamp=${timestamp}&sign=${sign}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code,
+            shop_id: Number(shopId),
+            partner_id: partnerId,
+          }),
+        }
+      );
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return failRedirect('shopee_token_exchange_failed');
+      }
+      accountLabel = `Shopee Shop #${shopId}`;
+      providerAccountId = shopId;
+      webhookSubscribed = true;
+      if (typeof tokenJson.expire_in === 'number') {
+        tokenExpiresAt = new Date(Date.now() + tokenJson.expire_in * 1000).toISOString();
+      }
+      tokenBundle = {
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token,
+        shopId,
+      };
+    } else if (saved.provider === 'tiktok-shop') {
+      const appKey = process.env.TIKTOK_SHOP_APP_KEY || '';
+      const appSecret = process.env.TIKTOK_SHOP_APP_SECRET || '';
+      const tokenUrl = new URL('https://auth.tiktok-shops.com/api/v2/token/get');
+      tokenUrl.searchParams.set('app_key', appKey);
+      tokenUrl.searchParams.set('app_secret', appSecret);
+      tokenUrl.searchParams.set('auth_code', code);
+      tokenUrl.searchParams.set('grant_type', 'authorized_code');
+
+      const tokenRes = await fetch(tokenUrl.toString());
+      const tokenJson = await tokenRes.json();
+      const data = tokenJson?.data;
+      if (!tokenRes.ok || !data?.access_token) {
+        return failRedirect('tiktok_token_exchange_failed');
+      }
+      accountLabel = data.seller_name || 'TikTok Shop';
+      providerAccountId = data.open_id || '';
+      webhookSubscribed = true;
+      tokenBundle = {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token,
+        openId: data.open_id,
+      };
+    }
+
+    const encryptedTokens = encryptTokenPayload(tokenBundle);
+    await upsertClientConnection({
+      user: auth.user,
+      platformId: platform.id,
+      accountLabel,
+      providerAccountId,
+      authMethod: 'oauth',
+      scopes: descriptor.scopes,
+      webhookSubscribed,
+      tokenExpiresAt,
+      encryptedTokens,
+      assignedAgentIds: auth.user.activeAgentIds.slice(0, 1),
+    });
+
+    const res = NextResponse.redirect(
+      `${origin}/workspace/kenh-ket-noi?connected=${encodeURIComponent(platform.id)}`
+    );
+    res.cookies.delete(PLATFORM_OAUTH_COOKIE);
+    return res;
+  } catch {
+    return failRedirect('oauth_exchange_exception');
+  }
+}

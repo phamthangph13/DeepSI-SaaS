@@ -6,6 +6,10 @@ import { SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS } from '@/lib/auth';
 import { listAgentRoles } from '@/lib/cmsStore';
 import type { BillingCycleId } from '@/data/pricing';
 import { EMAIL_REGEX, normalizeEmail } from '@/lib/security';
+import {
+  handlePlatformOAuthCallback,
+  hasMatchingPlatformOAuthState,
+} from '@/lib/platformOAuthCallback';
 
 const OAUTH_STATE_COOKIE = 'deepsi_oauth_state';
 
@@ -37,6 +41,11 @@ export async function GET(
   const reqUrl = new URL(request.url);
   const code = reqUrl.searchParams.get('code');
   const returnedState = reqUrl.searchParams.get('state') || '';
+
+  // If this OAuth callback belongs to a Workspace Platform Connection (Google Sheets/Gmail/Facebook Fanpage), delegate directly!
+  if (await hasMatchingPlatformOAuthState(returnedState)) {
+    return handlePlatformOAuthCallback(request);
+  }
 
   const cookieStore = await cookies();
   const rawStateCookie = cookieStore.get(OAUTH_STATE_COOKIE)?.value;

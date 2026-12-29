@@ -8,15 +8,11 @@ import {
   generateWidgetSnippet,
   getPlatformOAuthDescriptor,
 } from '@/lib/platformOAuth';
-
-const PLATFORM_OAUTH_COOKIE = 'deepsi_platform_oauth';
-
-function getAppOrigin(request: Request): string {
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, '');
-  }
-  return new URL(request.url).origin;
-}
+import {
+  getAppOrigin,
+  getPlatformRedirectUri,
+  PLATFORM_OAUTH_COOKIE,
+} from '@/lib/platformOAuthCallback';
 
 export async function GET(
   request: Request,
@@ -68,7 +64,7 @@ export async function GET(
   }
 
   const state = crypto.randomBytes(24).toString('hex');
-  const redirectUri = `${origin}/api/workspace/platforms/oauth/callback`;
+  const redirectUri = getPlatformRedirectUri(origin, descriptor.provider);
 
   let codeVerifier: string | undefined;
   let codeChallenge: string | undefined;
