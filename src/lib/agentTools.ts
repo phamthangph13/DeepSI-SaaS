@@ -46,7 +46,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'core',
     actionType: 'orchestrate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-07'],
     openaiParameters: {
       type: 'object',
       properties: {
@@ -64,7 +64,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'core',
     actionType: 'orchestrate',
     riskLevel: 'medium',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-06'],
     openaiParameters: {
       type: 'object',
       properties: {
@@ -81,7 +81,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'core',
     actionType: 'read',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07', 'AG-10'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-07', 'AG-10'],
     openaiParameters: {
       type: 'object',
       properties: {
@@ -137,7 +137,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'facebook',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-07'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -182,7 +182,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'facebook',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02'],
+    defaultForAgents: ['AG-01', 'AG-05'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -196,7 +196,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'facebook',
     actionType: 'write',
     riskLevel: 'high',
-    defaultForAgents: ['AG-01'],
+    defaultForAgents: ['AG-05'],
     openaiParameters: {
       type: 'object',
       properties: {
@@ -233,7 +233,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'instagram',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-06'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -247,7 +247,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'instagram',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01'],
+    defaultForAgents: ['AG-01', 'AG-05'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -261,7 +261,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'instagram',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02'],
+    defaultForAgents: ['AG-01', 'AG-05'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -308,7 +308,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'zalo',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-07'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -367,7 +367,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'telegram',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-06'],
     openaiParameters: {
       type: 'object',
       properties: { message: { type: 'string' } },
@@ -381,7 +381,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'telegram',
     actionType: 'communicate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-02', 'AG-03', 'AG-04', 'AG-10'],
+    defaultForAgents: ['AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-10'],
     requiresAssetBinding: true,
     openaiParameters: {
       type: 'object',
@@ -400,7 +400,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'telegram',
     actionType: 'orchestrate',
     riskLevel: 'low',
-    defaultForAgents: ['AG-02', 'AG-03'],
+    defaultForAgents: ['AG-02', 'AG-03', 'AG-06'],
     requiresAssetBinding: true,
     openaiParameters: {
       type: 'object',
@@ -434,7 +434,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'google-sheets',
     actionType: 'read',
     riskLevel: 'low',
-    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07', 'AG-10'],
+    defaultForAgents: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-06', 'AG-07', 'AG-10'],
     requiresAssetBinding: true,
     openaiParameters: {
       type: 'object',
@@ -451,7 +451,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'google-sheets',
     actionType: 'write',
     riskLevel: 'medium',
-    defaultForAgents: ['AG-02', 'AG-04', 'AG-10'],
+    defaultForAgents: ['AG-02', 'AG-04', 'AG-06', 'AG-10'],
     requiresAssetBinding: true,
     openaiParameters: {
       type: 'object',
@@ -473,7 +473,7 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
     group: 'google-sheets',
     actionType: 'write',
     riskLevel: 'high',
-    defaultForAgents: ['AG-04', 'AG-10'],
+    defaultForAgents: ['AG-04', 'AG-06', 'AG-10'],
     requiresAssetBinding: true,
     openaiParameters: {
       type: 'object',

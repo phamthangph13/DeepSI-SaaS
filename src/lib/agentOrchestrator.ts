@@ -22,6 +22,7 @@ import {
   callDeepSIM1,
   generateCustomerReply,
   type DeepSIMessage,
+  type DeepSIMessagePart,
 } from '@/lib/aiEngine';
 import {
   buildOpenAIToolsForKeys,
@@ -38,12 +39,14 @@ import {
 import {
   compactConversationThread,
   loadConversationContext,
+  preflightTrimHistoryToBudget,
   recordTurnAndCheckCompact,
   redactSensitiveSecrets,
 } from '@/lib/conversationMemory';
 import {
   buildAgentSystemPrompt,
   filterToolKeysForTurn,
+  getRoleReasoningMode,
 } from '@/lib/promptBuilder';
 
 export interface ExecutedToolLog {
@@ -145,6 +148,10 @@ export async function runAgenticWorkflow(input: {
   persistMemory?: boolean;
   webhookAutoDeliversReply?: boolean;
   autoCompact?: boolean;
+  mediaParts?: DeepSIMessagePart[];
+  mediaCount?: number;
+  mediaTokensEstimate?: number;
+  sensitiveMediaWarning?: boolean;
 }): Promise<OrchestratorResult> {
   const dryRun = Boolean(input.dryRun);
   const trackLive = !dryRun || Boolean(input.recordLiveMonitor);
@@ -217,7 +224,7 @@ export async function runAgenticWorkflow(input: {
         ? 'Khách thử nghiệm'
         : 'Tác vụ tự động');
 
-  // Load 4-tier encrypted conversation memory (slots + rolling summary + recent multi-turn window + human pause)
+  // Load 4-tier encrypted Token-Budget conversation memory (256K ceiling, default 32K)
   const memCtx =
     input.connection && input.targetRecipientId && !input.isComment
       ? await loadConversationContext({
@@ -226,7 +233,7 @@ export async function runAgenticWorkflow(input: {
           channelFamily: rawFamily,
           customerId: input.targetRecipientId,
           customerName,
-          windowLimit: 12,
+          memoryBudgetOverride: template?.memoryBudgetTokens,
         })
       : null;
 
@@ -605,28 +612,44 @@ export async function runAgenticWorkflow(input: {
     });
     const openaiTools = buildOpenAIToolsForKeys(effectiveToolKeys);
 
-    // Multi-turn history injection (latest 12 uncompacted messages verbatim!)
-    const historyMsgs: DeepSIMessage[] = (memCtx?.recentMessages || []).map((m) => ({
+    // Token-Budget multi-turn history injection with pre-flight 200K ceiling guard
+    const trimmedHistory = preflightTrimHistoryToBudget({
+      systemPrompt,
+      incomingText: safeIncomingText,
+      history: (memCtx?.recentMessages || []).map((m) => ({
+        role: m.role,
+        content: m.content,
+      })),
+      reservedTokens: 28_000 + Math.max(0, input.mediaTokensEstimate ?? 0),
+    });
+    const historyMsgs: DeepSIMessage[] = trimmedHistory.map((m) => ({
       role: m.role,
       content: m.content,
     }));
+    const userMessageContent: string | DeepSIMessagePart[] =
+      input.mediaParts && input.mediaParts.length > 0
+        ? [{ type: 'text', text: safeIncomingText }, ...input.mediaParts]
+        : safeIncomingText;
     const messages: DeepSIMessage[] = [
       { role: 'system', content: systemPrompt },
       ...historyMsgs,
-      { role: 'user', content: safeIncomingText },
+      { role: 'user', content: userMessageContent },
     ];
 
     await pushLiveRunStep(liveRunId, {
       stage: 'thinking',
       agentId: role.id,
       agentTitle: role.title,
-      description: `${role.id} đang đọc ${permittedDocs.length} SOP & phân tích yêu cầu khách...`,
+      description: `${role.id} đang đọc ${permittedDocs.length} SOP${input.mediaCount ? ` + ${input.mediaCount} ảnh/file` : ''} & phân tích yêu cầu khách...`,
     });
 
+    const reasoningMode = getRoleReasoningMode(role.id);
     const m1 = await callDeepSIM1({
       messages,
       tools: openaiTools,
-      maxTokens: 2048,
+      reasoningMode,
+      maxTokens: reasoningMode === 'thinking' ? 4096 : 2048,
+      timeoutMs: input.mediaParts?.length ? 45_000 : 38_000,
     });
 
     const stepToolLogs: ExecutedToolLog[] = [];
@@ -977,6 +1000,11 @@ export async function runAgenticWorkflow(input: {
     finalReply = `Chào bạn, đội ngũ CSKH của ${input.user.businessName} đã tiếp nhận thông tin và sẽ phản hồi chi tiết ngay ạ.`;
   }
 
+  if (input.sensitiveMediaWarning) {
+    finalReply +=
+      '\n\n(Lưu ý bảo mật: Hệ thống đã tự động ẩn thông tin nhạy cảm như số CCCD/thẻ/OTP để bảo vệ bạn — vui lòng không gửi ảnh mặt thẻ hoặc mã OTP qua tin nhắn nhé!)';
+  }
+
   if (!dryRun && totalTokens > 0) {
     await updateUser(input.user.id, (u) => ({
       ...u,
@@ -1000,6 +1028,9 @@ export async function runAgenticWorkflow(input: {
         agentId: finalAgentId,
         retentionDays: input.connection.dataPolicy?.retentionDays || 90,
         stage: escalatedToHuman ? 'escalated' : undefined,
+        memoryBudgetTokens: template?.memoryBudgetTokens,
+        mediaCount: input.mediaCount,
+        mediaTokensEstimate: input.mediaTokensEstimate,
       });
       persistedThreadId = saved.threadId;
       shouldCompact = saved.shouldCompact;

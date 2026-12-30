@@ -61,7 +61,16 @@ export const STATUS_LABELS: Record<AgentStatus, string> = {
   'on-request': 'Theo yêu cầu',
 };
 
-export const CSKH_SALES_AGENT_IDS = ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-07', 'AG-10'] as const;
+export const CSKH_SALES_AGENT_IDS = [
+  'AG-01',
+  'AG-02',
+  'AG-03',
+  'AG-04',
+  'AG-05',
+  'AG-06',
+  'AG-07',
+  'AG-10',
+] as const;
 
 export const AGENTS: AgentRole[] = [
   {
@@ -138,6 +147,44 @@ export const AGENTS: AgentRole[] = [
     status: 'available',
     featuredOnHome: true,
     relatedSlugs: ['nhan-vien-truc-chat-24-7', 'chuyen-vien-tu-van-chot-don'],
+  },
+  {
+    id: 'AG-05',
+    slug: 'chuyen-vien-kiem-duyet-binh-luan-chong-spam',
+    title: 'Kiểm duyệt bình luận & chống spam',
+    department: 'sales-cskh',
+    summary: 'Canh gác bề mặt bình luận công khai trên FB/IG: tự ẩn SĐT chống đối thủ cướp khách, ẩn spam/lừa đảo và chuyển Comment sạch sang DM.',
+    tasks: [
+      'Tự phát hiện & ẩn bình luận chứa SĐT/Email của khách để đối thủ không cướp đơn dưới bài Ads.',
+      'Ẩn spam, link lừa đảo, nội dung tiêu cực/18+ theo bộ quy tắc cộng đồng của shop.',
+      'Gom khách bình luận hỏi giá thật chuyển sang tin nhắn riêng (Comment-to-DM) và báo AG-03 khi có review tiêu cực.',
+    ],
+    inputsNeeded: ['Quy tắc kiểm duyệt bình luận', 'Danh sách từ khóa cấm / spam'],
+    humanApprovalNote: 'Thao tác xóa/ẩn bình luận nhạy cảm có thể bật chế độ duyệt nhanh qua Telegram.',
+    businessModels: ['ho-kinh-doanh', 'doanh-nghiep'],
+    tier: 'mythos',
+    status: 'available',
+    featuredOnHome: true,
+    relatedSlugs: ['nhan-vien-truc-chat-24-7', 'chuyen-vien-cham-soc-sau-ban-khieu-nai'],
+  },
+  {
+    id: 'AG-06',
+    slug: 'chuyen-vien-soat-bill-xac-nhan-don',
+    title: 'Soát bill chuyển khoản & xác nhận đơn',
+    department: 'sales-cskh',
+    summary: 'Đọc ảnh/PDF bill chuyển khoản & UNC bằng AI thị giác, đối chiếu với đơn nháp Google Sheets và bắn thẻ duyệt 1 chạm sang Telegram chống bill giả.',
+    tasks: [
+      'Trích xuất Ngân hàng, Số tiền, Mã giao dịch, Thời gian và Nội dung CK từ ảnh/PDF bill khách gửi.',
+      'Đối chiếu tự động với số tiền đơn nháp trên Google Sheets và gắn nhãn cảnh báo nếu mờ hoặc lệch tiền.',
+      'Bắn thẻ duyệt 1 chạm sang Telegram cho chủ shop/kế toán xác nhận cuối — tuyệt đối không tự báo đã nhận tiền thật.',
+    ],
+    inputsNeeded: ['Thông tin STK nhận tiền của shop', 'Sổ đơn nháp / cọc Google Sheets'],
+    humanApprovalNote: 'Bắt buộc duyệt thủ công (high-risk) trước khi xác nhận thanh toán thành công cho khách.',
+    businessModels: ['ca-nhan', 'ho-kinh-doanh', 'doanh-nghiep'],
+    tier: 'mythos',
+    status: 'available',
+    featuredOnHome: true,
+    relatedSlugs: ['chuyen-vien-tu-van-chot-don', 'dieu-phoi-vien-dat-lich-xac-nhan-don', 'chuyen-vien-trich-xuat-nhap-lieu-crm'],
   },
   {
     id: 'AG-07',

@@ -20,6 +20,7 @@ import {
   setThreadHumanPause,
   updateCustomerSlots,
 } from '@/lib/conversationMemory';
+import { ingestIncomingAttachments, inferAttachmentKind } from '@/lib/mediaIngestion';
 
 function normalizeText(input: string): string {
   return input
@@ -598,7 +599,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
         return `Không tìm thấy tệp nào khớp "${kw}" trong phạm vi Google Drive được cấp phép.`;
       }
 
-      // Extract real readable content from the top matched file (Google Docs, Google Sheets, or text/markdown/csv!)
+      // Extract real readable content from the top matched file (Google Docs, Sheets, PDF, Images, Text/CSV/MD/JSON!)
       const first = matchedFiles[0];
       let excerpt = '';
       if (first.mimeType === 'application/vnd.google-apps.document') {
@@ -609,7 +610,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           tokens
         );
         if (expRes.ok) {
-          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await expRes.text()).slice(0, 1800)}`;
+          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await expRes.text()).slice(0, 6_000)}`;
         }
       } else if (first.mimeType === 'application/vnd.google-apps.spreadsheet') {
         const metaRes = await fetchWithGoogleAutoRefresh(
@@ -624,7 +625,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           tabName = metaJson?.sheets?.[0]?.properties?.title || 'Sheet1';
         }
         const valRes = await fetchWithGoogleAutoRefresh(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(first.id)}/values/${encodeURIComponent(`${tabName}!A1:Z40`)}`,
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(first.id)}/values/${encodeURIComponent(`${tabName}!A1:Z120`)}`,
           { method: 'GET' },
           gConn.id,
           tokens
@@ -634,11 +635,11 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           const sRows: string[][] = Array.isArray(valJson.values) ? valJson.values : [];
           const formatted = sRows
             .filter((r) => r.some((c) => String(c).trim().length > 0))
-            .slice(0, 35)
+            .slice(0, 100)
             .map((r) => r.join(' | '))
             .join('\n');
           excerpt = formatted
-            ? `\n=== NỘI DUNG BẢNG TÍNH "${first.name}" (Tab: ${tabName}) ===\n${formatted.slice(0, 2200)}`
+            ? `\n=== NỘI DUNG BẢNG TÍNH "${first.name}" (Tab: ${tabName}) ===\n${formatted.slice(0, 6_500)}`
             : `\n(Bảng tính "${first.name}" chưa có dòng dữ liệu nào)`;
         }
       } else if (
@@ -652,7 +653,38 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           tokens
         );
         if (dlRes.ok) {
-          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await dlRes.text()).slice(0, 1800)}`;
+          excerpt = `\n=== NỘI DUNG FILE "${first.name}" ===\n${(await dlRes.text()).slice(0, 6_000)}`;
+        }
+      } else if (
+        first.mimeType === 'application/pdf' ||
+        first.mimeType.startsWith('image/') ||
+        first.mimeType.startsWith('audio/')
+      ) {
+        const dlRes = await fetchWithGoogleAutoRefresh(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(first.id)}?alt=media`,
+          { method: 'GET' },
+          gConn.id,
+          tokens
+        );
+        if (dlRes.ok) {
+          const ab = await dlRes.arrayBuffer();
+          if (ab.byteLength <= 10 * 1024 * 1024) {
+            const mediaRes = await ingestIncomingAttachments(
+              [
+                {
+                  kind: inferAttachmentKind(first.mimeType, first.name),
+                  name: first.name,
+                  mimeType: first.mimeType,
+                  base64: Buffer.from(ab).toString('base64'),
+                  sourcePlatform: 'Google Drive',
+                },
+              ],
+              { maxAttachments: 1, summarizeImagesForMemory: true }
+            );
+            if (mediaRes.summaryText) {
+              excerpt = `\n=== NỘI DUNG TRÍCH XUẤT "${first.name}" ===\n${mediaRes.summaryText.slice(0, 6_000)}`;
+            }
+          }
         }
       }
 

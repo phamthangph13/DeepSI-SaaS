@@ -11,7 +11,9 @@ import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { getAppOrigin } from '@/lib/platformOAuthCallback';
 import { isWithinOperatingSchedule } from '@/lib/governance';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
+import { ingestIncomingAttachments, type NormalizedAttachment } from '@/lib/mediaIngestion';
 import {
+  fetchTelegramFileBinary,
   sendTelegramMessage,
   storeTelegramMessage,
   type TelegramStoredAttachment,
@@ -243,8 +245,40 @@ export async function POST(
       return;
     }
 
-    const incomingSummary =
-      text || `[Khách hàng gửi ${attachments.map((a) => a.name).join(', ')}]`;
+    const normalizedTgAttachments: NormalizedAttachment[] = [];
+    for (const att of attachments.slice(0, 3)) {
+      if (att.kind === 'video') {
+        normalizedTgAttachments.push({
+          kind: 'video',
+          name: att.name,
+          mimeType: att.mimeType,
+          sourcePlatform: 'Telegram',
+        });
+        continue;
+      }
+      const bin = await fetchTelegramFileBinary(botToken, att.fileId).catch(() => ({
+        ok: false as const,
+      }));
+      if (bin.ok && bin.buffer) {
+        normalizedTgAttachments.push({
+          kind: att.kind,
+          name: att.name,
+          mimeType: att.mimeType,
+          base64: Buffer.from(bin.buffer).toString('base64'),
+          sourcePlatform: 'Telegram',
+        });
+      }
+    }
+    const mediaResult =
+      normalizedTgAttachments.length > 0
+        ? await ingestIncomingAttachments(normalizedTgAttachments, { maxAttachments: 3 })
+        : null;
+    const incomingSummary = [
+      text || (attachments.length > 0 ? `[Khách hàng gửi ${attachments.map((a) => a.name).join(', ')}]` : ''),
+      mediaResult?.summaryText || '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     const orch = await runAgenticWorkflow({
       user,
       connection: conn,
@@ -256,6 +290,10 @@ export async function POST(
       dryRun: false,
       webhookAutoDeliversReply: true,
       autoCompact: true,
+      mediaParts: mediaResult?.activeTurnParts,
+      mediaCount: mediaResult?.mediaCount,
+      mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
+      sensitiveMediaWarning: mediaResult?.sensitiveWarning,
     });
     if (orch.skippedByHumanPause) return;
 

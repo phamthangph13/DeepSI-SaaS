@@ -14,6 +14,7 @@ import {
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
+import { ingestIncomingAttachments, inferAttachmentKind } from '@/lib/mediaIngestion';
 import { createPendingApproval } from '@/lib/approvals';
 
 export const maxDuration = 60;
@@ -202,17 +203,48 @@ export async function POST(request: Request) {
             const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
             const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
             const msgTs = typeof msgEvent?.timestamp === 'number' ? msgEvent.timestamp : 0;
-            const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
+            const rawText = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
+            const rawIgAtts: Array<{ type?: string; payload?: { url?: string } }> = Array.isArray(
+              msgEvent?.message?.attachments
+            )
+              ? msgEvent.message.attachments
+              : [];
             const isEcho = Boolean(msgEvent?.message?.is_echo);
-            if (!senderId || !text || isEcho || senderId === igAccountId) continue;
+            if (!senderId || (!rawText && rawIgAtts.length === 0) || isEcho || senderId === igAccountId) continue;
             if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
             if (mid && !(await claimWebhookEventOnce(`ig-dm:${mid}`))) continue;
+            const dedupKey = rawText.toLowerCase() || rawIgAtts.map((a) => a.type || 'media').join(',');
             const igCoolHash = crypto
               .createHash('sha1')
-              .update(`${igAccountId}:${senderId}:${text.toLowerCase()}`)
+              .update(`${igAccountId}:${senderId}:${dedupKey}`)
               .digest('hex')
               .slice(0, 16);
             if (!(await claimWebhookEventOnce(`ig-cool:${igCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
+            const mediaResult =
+              rawIgAtts.length > 0
+                ? await ingestIncomingAttachments(
+                    rawIgAtts.map((a) => ({
+                      kind:
+                        a.type === 'image'
+                          ? 'image'
+                          : a.type === 'audio'
+                            ? 'audio'
+                            : a.type === 'video' || a.type === 'ig_reel'
+                              ? 'video'
+                              : inferAttachmentKind(undefined, a.type),
+                      url: a.payload?.url,
+                      name: a.type || 'instagram-media',
+                      sourcePlatform: 'Instagram DM',
+                    })),
+                    { maxAttachments: 3 }
+                  )
+                : null;
+            const text = [
+              rawText || (rawIgAtts.length > 0 ? `[Khách gửi ${rawIgAtts.map((a) => a.type || 'tệp').join(', ')}]` : ''),
+              mediaResult?.summaryText || '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
 
             if (!activeTemplate) {
               await recordSocialAutomationEvent({
@@ -268,6 +300,10 @@ export async function POST(request: Request) {
               dryRun: draftOnly,
               webhookAutoDeliversReply: true,
               autoCompact: true,
+              mediaParts: mediaResult?.activeTurnParts,
+              mediaCount: mediaResult?.mediaCount,
+              mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
+              sensitiveMediaWarning: mediaResult?.sensitiveWarning,
             });
             if (orch.skippedByHumanPause) continue;
             const aiReply = {
@@ -553,18 +589,49 @@ export async function POST(request: Request) {
           const senderId = msgEvent?.sender?.id ? String(msgEvent.sender.id) : '';
           const mid = msgEvent?.message?.mid ? String(msgEvent.message.mid) : '';
           const msgTs = typeof msgEvent?.timestamp === 'number' ? msgEvent.timestamp : 0;
-          const text = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
+          const rawFbText = msgEvent?.message?.text ? String(msgEvent.message.text).trim() : '';
+          const rawFbAtts: Array<{ type?: string; payload?: { url?: string } }> = Array.isArray(
+            msgEvent?.message?.attachments
+          )
+            ? msgEvent.message.attachments
+            : [];
           const isEcho = Boolean(msgEvent?.message?.is_echo);
 
-          if (!senderId || !text || isEcho || senderId === pageId) continue;
+          if (!senderId || (!rawFbText && rawFbAtts.length === 0) || isEcho || senderId === pageId) continue;
           if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
           if (mid && !(await claimWebhookEventOnce(`fb-dm:${mid}`))) continue;
+          const fbDedupKey = rawFbText.toLowerCase() || rawFbAtts.map((a) => a.type || 'media').join(',');
           const fbCoolHash = crypto
             .createHash('sha1')
-            .update(`${pageId}:${senderId}:${text.toLowerCase()}`)
+            .update(`${pageId}:${senderId}:${fbDedupKey}`)
             .digest('hex')
             .slice(0, 16);
           if (!(await claimWebhookEventOnce(`fb-cool:${fbCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
+          const fbMediaResult =
+            rawFbAtts.length > 0
+              ? await ingestIncomingAttachments(
+                  rawFbAtts.map((a) => ({
+                    kind:
+                      a.type === 'image'
+                        ? 'image'
+                        : a.type === 'audio'
+                          ? 'audio'
+                          : a.type === 'video'
+                            ? 'video'
+                            : inferAttachmentKind(undefined, a.payload?.url || a.type),
+                    url: a.payload?.url,
+                    name: a.type || 'messenger-media',
+                    sourcePlatform: 'Facebook Messenger',
+                  })),
+                  { maxAttachments: 3 }
+                )
+              : null;
+          const text = [
+            rawFbText || (rawFbAtts.length > 0 ? `[Khách gửi ${rawFbAtts.map((a) => a.type || 'tệp').join(', ')}]` : ''),
+            fbMediaResult?.summaryText || '',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
 
           if (!activeTemplate) {
             await recordSocialAutomationEvent({
@@ -628,6 +695,10 @@ export async function POST(request: Request) {
             dryRun: draftOnly,
             webhookAutoDeliversReply: true,
             autoCompact: true,
+            mediaParts: fbMediaResult?.activeTurnParts,
+            mediaCount: fbMediaResult?.mediaCount,
+            mediaTokensEstimate: fbMediaResult?.mediaTokensEstimate,
+            sensitiveMediaWarning: fbMediaResult?.sensitiveWarning,
           });
           if (orch.skippedByHumanPause) continue;
           const aiReply = {

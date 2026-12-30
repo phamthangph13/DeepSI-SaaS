@@ -16,9 +16,15 @@ export interface AIGuardrailContext {
   customPersonaNote?: string;
 }
 
+export type DeepSIMessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } }
+  | { type: 'input_audio'; input_audio: { data: string; format: 'wav' | 'mp3' | 'ogg' | 'm4a' } }
+  | { type: 'video_url'; video_url: { url: string } };
+
 export interface DeepSIMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: string | null | DeepSIMessagePart[];
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
@@ -33,6 +39,8 @@ export interface DeepSICompletionResult {
   content: string;
   toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
   totalTokens: number;
+  promptTokens?: number;
+  completionTokens?: number;
   model: string;
   error?: string;
 }
@@ -74,6 +82,8 @@ export async function callDeepSIM1(input: {
   }>;
   temperature?: number;
   maxTokens?: number;
+  reasoningMode?: 'instruct' | 'thinking';
+  timeoutMs?: number;
 }): Promise<DeepSICompletionResult> {
   const { baseUrl, apiKey, model } = getDeepSIConfig();
   if (!apiKey) {
@@ -87,6 +97,9 @@ export async function callDeepSIM1(input: {
     };
   }
 
+  const modeTemp = input.reasoningMode === 'thinking' ? 0.5 : input.reasoningMode === 'instruct' ? 0.2 : 0.35;
+  const modeMaxTokens = input.reasoningMode === 'thinking' ? 4096 : 2048;
+
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
@@ -94,10 +107,11 @@ export async function callDeepSIM1(input: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
+      signal: AbortSignal.timeout(input.timeoutMs ?? 38_000),
       body: JSON.stringify({
         model,
-        temperature: input.temperature ?? 0.35,
-        max_tokens: Math.max(2048, input.maxTokens ?? 2048),
+        temperature: input.temperature ?? modeTemp,
+        max_tokens: Math.max(2048, input.maxTokens ?? modeMaxTokens),
         messages: input.messages,
         ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
       }),
@@ -135,16 +149,22 @@ export async function callDeepSIM1(input: {
       }
     );
 
+    const promptTokens =
+      typeof json?.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : undefined;
+    const completionTokens =
+      typeof json?.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : undefined;
     const totalTokens =
       typeof json?.usage?.total_tokens === 'number'
         ? json.usage.total_tokens
-        : Math.ceil((JSON.stringify(input.messages).length + content.length) / 3);
+        : Math.ceil((JSON.stringify(input.messages).length + content.length) / 2.5);
 
     return {
       ok: true,
       content,
       toolCalls,
       totalTokens,
+      promptTokens,
+      completionTokens,
       model: typeof json?.model === 'string' ? json.model : model,
     };
   } catch (err) {

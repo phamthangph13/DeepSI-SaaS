@@ -7,10 +7,35 @@ import {
 } from '@/lib/platformOAuth';
 import { callDeepSIM1 } from '@/lib/aiEngine';
 
-export const COMPACT_THRESHOLD_MSGS = 14;
-export const COMPACT_OVERLAP_KEEP = 6;
-export const COMPACT_MAX_SUMMARY_CHARS = 1600;
+/**
+ * Token-Budget Constants anchored to base model:
+ * NVIDIA Nemotron-3-Nano-Omni-30B-A3B-Reasoning (256K native context).
+ */
+export const MODEL_NATIVE_CONTEXT_LIMIT = 256_000;
+export const SAFE_PREFLIGHT_CEILING_TOKENS = 200_000;
+export const MEMORY_BUDGET_TIERS = [16_000, 32_000, 64_000, 128_000] as const;
+export type MemoryBudgetTier = (typeof MEMORY_BUDGET_TIERS)[number];
+export const DEFAULT_MEMORY_BUDGET_TOKENS: MemoryBudgetTier = 32_000;
+export const COMPACT_TRIGGER_RATIO = 0.75;
+export const COMPACT_OVERLAP_RATIO = 0.25;
+export const COMPACT_OVERLAP_MAX_TOKENS = 8_000;
+export const COMPACT_OVERLAP_KEEP_MIN_MSGS = 6;
+export const COMPACT_SAFETY_MAX_MSGS = 80;
+export const COMPACT_MAX_SUMMARY_CHARS = 5_000;
 export const DEFAULT_ESCALATION_PAUSE_HOURS = 2;
+
+export function normalizeMemoryBudgetTier(raw?: number | null): MemoryBudgetTier {
+  if (raw === 16_000 || raw === 64_000 || raw === 128_000) return raw;
+  return DEFAULT_MEMORY_BUDGET_TOKENS;
+}
+
+/**
+ * Vietnamese-calibrated token estimator (~2.4 chars/token with diacritics).
+ */
+export function estimateVietnameseTokens(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.ceil(text.length / 2.4));
+}
 
 export type ConversationStage =
   | 'greeting'
@@ -53,7 +78,11 @@ export interface ConversationThreadDoc {
   pausedByEscalation?: boolean;
   escalationReason?: string;
   humanTakeoverUntil?: string;
-  // Compaction bookkeeping
+  // Token-Budget Compaction Bookkeeping (256K base model aligned)
+  memoryBudgetTokens?: MemoryBudgetTier;
+  uncompactedTokens?: number;
+  totalTokensRecorded?: number;
+  mediaCount?: number;
   lastSeq: number;
   compactedThroughSeq: number;
   compactCount: number;
@@ -101,8 +130,11 @@ export interface LoadedConversationContext {
     createdAt: string;
   }>;
   hasPriorTurns: boolean;
+  memoryBudgetTokens: MemoryBudgetTier;
+  uncompactedTokens: number;
   uncompactedCount: number;
   compactCount: number;
+  mediaCount: number;
   isPausedByHuman: boolean;
   humanTakeoverUntil?: string;
   escalationReason?: string;
@@ -122,6 +154,10 @@ export interface ThreadSummaryView {
   isPausedByHuman: boolean;
   humanTakeoverUntil?: string;
   escalationReason?: string;
+  memoryBudgetTokens: MemoryBudgetTier;
+  uncompactedTokens: number;
+  totalTokensRecorded: number;
+  mediaCount: number;
   uncompactedCount: number;
   totalMessages: number;
   compactCount: number;
@@ -186,7 +222,34 @@ export function redactSensitiveSecrets(raw: string): string {
 }
 
 function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 3));
+  return estimateVietnameseTokens(text);
+}
+
+/**
+ * Pre-flight guard ensuring total prompt tokens stay safely below 200K
+ * (under Nemotron-3-Nano-Omni-30B-A3B-Reasoning's 256K native ceiling).
+ */
+export function preflightTrimHistoryToBudget(input: {
+  systemPrompt: string;
+  incomingText: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  reservedTokens?: number;
+}): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const fixedCost =
+    estimateVietnameseTokens(input.systemPrompt) +
+    estimateVietnameseTokens(input.incomingText) +
+    (input.reservedTokens ?? 36_000);
+  const available = Math.max(2_000, SAFE_PREFLIGHT_CEILING_TOKENS - fixedCost);
+  const kept: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  let used = 0;
+  for (let i = input.history.length - 1; i >= 0; i--) {
+    const msg = input.history[i];
+    const tok = estimateVietnameseTokens(msg.content) + 6;
+    if (used + tok > available && kept.length >= 2) break;
+    kept.push(msg);
+    used += tok;
+  }
+  return kept.reverse();
 }
 
 export async function loadConversationContext(input: {
@@ -195,7 +258,7 @@ export async function loadConversationContext(input: {
   channelFamily: string;
   customerId: string;
   customerName?: string;
-  windowLimit?: number;
+  memoryBudgetOverride?: MemoryBudgetTier;
 }): Promise<LoadedConversationContext> {
   const threadId = buildThreadId(input.userId, input.connectionId, input.customerId);
   const db = await getDb();
@@ -204,6 +267,8 @@ export async function loadConversationContext(input: {
     connectionId: input.connectionId,
     customerId: input.customerId,
   });
+
+  const defaultBudget = normalizeMemoryBudgetTier(input.memoryBudgetOverride);
 
   if (!thread) {
     return {
@@ -216,13 +281,18 @@ export async function loadConversationContext(input: {
       rollingSummary: '',
       recentMessages: [],
       hasPriorTurns: false,
+      memoryBudgetTokens: defaultBudget,
+      uncompactedTokens: 0,
       uncompactedCount: 0,
       compactCount: 0,
+      mediaCount: 0,
       isPausedByHuman: false,
     };
   }
 
-  const limit = Math.min(20, Math.max(4, input.windowLimit ?? 12));
+  const budgetTokens = normalizeMemoryBudgetTier(
+    input.memoryBudgetOverride ?? thread.memoryBudgetTokens
+  );
   const rawDocs = await db
     .collection<ConversationMessageDoc>('conversation_messages')
     .find({
@@ -232,10 +302,20 @@ export async function loadConversationContext(input: {
       role: { $in: ['user', 'assistant'] },
     })
     .sort({ seq: -1 })
-    .limit(limit)
+    .limit(COMPACT_SAFETY_MAX_MSGS)
     .toArray();
 
-  const recentMessages = rawDocs
+  // Token-aware selection: fill backwards from newest until budget is reached
+  const picked: typeof rawDocs = [];
+  let accumulatedTokens = 0;
+  for (const doc of rawDocs) {
+    const est = typeof doc.approxTokens === 'number' && doc.approxTokens > 0 ? doc.approxTokens : 60;
+    if (accumulatedTokens + est > budgetTokens && picked.length >= 4) break;
+    picked.push(doc);
+    accumulatedTokens += est;
+  }
+
+  const recentMessages = picked
     .reverse()
     .map((m) => ({
       seq: m.seq,
@@ -253,6 +333,10 @@ export async function loadConversationContext(input: {
   const isPausedByHuman = Boolean(pauseUntilMs > nowMs);
 
   const uncompactedCount = Math.max(0, thread.lastSeq - thread.compactedThroughSeq);
+  const uncompactedTokens =
+    typeof thread.uncompactedTokens === 'number' && thread.uncompactedTokens >= 0
+      ? thread.uncompactedTokens
+      : accumulatedTokens;
 
   return {
     threadId: thread.id,
@@ -272,8 +356,11 @@ export async function loadConversationContext(input: {
     rollingSummary: decStr(thread.rollingSummaryEnc),
     recentMessages,
     hasPriorTurns: thread.lastSeq > 0,
+    memoryBudgetTokens: budgetTokens,
+    uncompactedTokens,
     uncompactedCount,
     compactCount: thread.compactCount || 0,
+    mediaCount: thread.mediaCount || 0,
     isPausedByHuman,
     humanTakeoverUntil: isPausedByHuman ? thread.humanTakeoverUntil : undefined,
     escalationReason: isPausedByHuman ? thread.escalationReason : undefined,
@@ -292,7 +379,10 @@ export async function recordTurnAndCheckCompact(input: {
   agentId: string;
   retentionDays?: 30 | 90 | 365;
   stage?: ConversationStage;
-}): Promise<{ threadId: string; shouldCompact: boolean }> {
+  memoryBudgetTokens?: MemoryBudgetTier;
+  mediaCount?: number;
+  mediaTokensEstimate?: number;
+}): Promise<{ threadId: string; shouldCompact: boolean; uncompactedTokens: number }> {
   const db = await getDb();
   const nowIso = new Date().toISOString();
   const retention: 30 | 90 | 365 =
@@ -300,14 +390,24 @@ export async function recordTurnAndCheckCompact(input: {
   const expiresAt = buildExpiresAt(retention);
   const threadId = buildThreadId(input.userId, input.connectionId, input.customerId);
 
-  const safeUserText = redactSensitiveSecrets(input.userText).slice(0, 3000);
-  const safeAssistantText = redactSensitiveSecrets(input.assistantText).slice(0, 3000);
+  const safeUserText = redactSensitiveSecrets(input.userText).slice(0, 12_000);
+  const safeAssistantText = redactSensitiveSecrets(input.assistantText).slice(0, 8_000);
+  const userTok = estimateTokens(safeUserText) + Math.max(0, input.mediaTokensEstimate ?? 0);
+  const assistantTok = estimateTokens(safeAssistantText);
+  const turnTokens = userTok + assistantTok;
+  const addedMedia = Math.max(0, input.mediaCount ?? 0);
+  const resolvedBudget = normalizeMemoryBudgetTier(input.memoryBudgetTokens);
 
   const threadsCol = db.collection<ConversationThreadDoc>('conversation_threads');
   const updatedThread = await threadsCol.findOneAndUpdate(
     { userId: input.userId, connectionId: input.connectionId, customerId: input.customerId },
     {
-      $inc: { lastSeq: 2 },
+      $inc: {
+        lastSeq: 2,
+        uncompactedTokens: turnTokens,
+        totalTokensRecorded: turnTokens,
+        mediaCount: addedMedia,
+      },
       $set: {
         activeAgentId: input.agentId,
         lastCustomerMessageAt: nowIso,
@@ -317,12 +417,14 @@ export async function recordTurnAndCheckCompact(input: {
         updatedAt: nowIso,
         ...(input.customerName ? { customerName: input.customerName.slice(0, 80) } : {}),
         ...(input.stage ? { stage: input.stage } : {}),
+        ...(input.memoryBudgetTokens ? { memoryBudgetTokens: resolvedBudget } : {}),
       },
       $setOnInsert: {
         id: threadId,
         channelFamily: input.channelFamily,
         compactedThroughSeq: 0,
         compactCount: 0,
+        ...(input.memoryBudgetTokens ? {} : { memoryBudgetTokens: DEFAULT_MEMORY_BUDGET_TOKENS }),
         ...(input.stage ? {} : { stage: 'consulting' }),
         createdAt: nowIso,
       },
@@ -346,7 +448,7 @@ export async function recordTurnAndCheckCompact(input: {
         seq: finalSeq - 1,
         role: 'user' as const,
         contentEnc: encStr(safeUserText),
-        approxTokens: estimateTokens(safeUserText),
+        approxTokens: userTok,
         compacted: false,
         expiresAt,
         createdAt: nowIso,
@@ -361,7 +463,7 @@ export async function recordTurnAndCheckCompact(input: {
         role: 'assistant' as const,
         agentId: input.agentId,
         contentEnc: encStr(safeAssistantText),
-        approxTokens: estimateTokens(safeAssistantText),
+        approxTokens: assistantTok,
         compacted: false,
         expiresAt,
         createdAt: nowIso,
@@ -370,9 +472,13 @@ export async function recordTurnAndCheckCompact(input: {
     { ordered: true }
   );
 
+  const effectiveBudget = normalizeMemoryBudgetTier(doc?.memoryBudgetTokens ?? resolvedBudget);
   const uncompactedCount = finalSeq - (doc?.compactedThroughSeq ?? 0);
-  const shouldCompact = uncompactedCount >= COMPACT_THRESHOLD_MSGS;
-  return { threadId: finalThreadId, shouldCompact };
+  const uncompactedTokens = doc?.uncompactedTokens ?? turnTokens;
+  const triggerTokens = Math.floor(effectiveBudget * COMPACT_TRIGGER_RATIO);
+  const shouldCompact =
+    uncompactedTokens >= triggerTokens || uncompactedCount >= COMPACT_SAFETY_MAX_MSGS;
+  return { threadId: finalThreadId, shouldCompact, uncompactedTokens };
 }
 
 /**
@@ -414,21 +520,47 @@ export async function compactConversationThread(
       .sort({ seq: 1 })
       .toArray();
 
-    const keepTail = options.force ? 2 : COMPACT_OVERLAP_KEEP;
-    if (allUncompacted.length <= keepTail) {
+    const budgetTokens = normalizeMemoryBudgetTier(thread.memoryBudgetTokens);
+    const overlapTokenCap = Math.min(
+      COMPACT_OVERLAP_MAX_TOKENS,
+      Math.floor(budgetTokens * COMPACT_OVERLAP_RATIO)
+    );
+    let keepTailCount = 0;
+    if (options.force) {
+      keepTailCount = 2;
+    } else {
+      let tailTok = 0;
+      for (let i = allUncompacted.length - 1; i >= 0; i--) {
+        const mTok = allUncompacted[i].approxTokens || 60;
+        if (tailTok + mTok > overlapTokenCap && keepTailCount >= COMPACT_OVERLAP_KEEP_MIN_MSGS) break;
+        tailTok += mTok;
+        keepTailCount++;
+      }
+      // Keep even pairs so we never split a user ↔ assistant turn
+      if (keepTailCount % 2 !== 0 && keepTailCount < allUncompacted.length) {
+        keepTailCount++;
+      }
+    }
+
+    if (allUncompacted.length <= keepTailCount) {
       return {
         ok: true,
         compacted: 0,
-        reason: `Chưa đủ tin nhắn cần nén (hiện có ${allUncompacted.length} tin chưa nén).`,
+        reason: `Chưa đủ dữ liệu cần nén (hiện có ${allUncompacted.length} tin trong cửa sổ giữ nguyên).`,
       };
     }
 
-    const toCompact = allUncompacted.slice(0, allUncompacted.length - keepTail);
+    const toCompact = allUncompacted.slice(0, allUncompacted.length - keepTailCount);
+    const remainingTail = allUncompacted.slice(allUncompacted.length - keepTailCount);
+    const remainingTokens = remainingTail.reduce((acc, m) => acc + (m.approxTokens || 60), 0);
     const maxCompactSeq = toCompact[toCompact.length - 1].seq;
     const prevSummary = decStr(thread.rollingSummaryEnc);
 
     const transcript = toCompact
-      .map((m) => `${m.role === 'user' ? 'Khách' : `AI(${m.agentId || 'CSKH'})`}: ${redactSensitiveSecrets(decStr(m.contentEnc)).slice(0, 500)}`)
+      .map(
+        (m) =>
+          `${m.role === 'user' ? 'Khách' : `AI(${m.agentId || 'CSKH'})`}: ${redactSensitiveSecrets(decStr(m.contentEnc)).slice(0, 1200)}`
+      )
       .join('\n');
 
     const compRes = await callDeepSIM1({
@@ -436,11 +568,12 @@ export async function compactConversationThread(
         {
           role: 'system',
           content:
-            'Bạn là bộ nén ngữ cảnh hội thoại CSKH & Sales bằng tiếng Việt. Hãy hợp nhất Bản tóm tắt cũ và các tin nhắn mới thành MỘT bản ghi nhớ cực gọn dưới 350 từ, dùng đúng 5 gạch đầu dòng:\n' +
-            '- Nhu cầu chính:\n' +
+            'Bạn là bộ nén ngữ cảnh hội thoại CSKH & Sales bằng tiếng Việt. Hãy hợp nhất Bản tóm tắt cũ và các tin nhắn mới thành MỘT bản ghi nhớ cấu trúc rõ ràng dưới 600 từ, dùng đúng 6 gạch đầu dòng:\n' +
+            '- Nhu cầu chính & bối cảnh:\n' +
             '- Sản phẩm & giá đã báo cho khách:\n' +
             '- Băn khoăn / từ chối của khách:\n' +
-            '- Thông tin đã xác nhận / đơn nháp:\n' +
+            '- Ảnh / File / Bill / Ghi âm khách đã gửi & kết luận đọc:\n' +
+            '- Thông tin đã xác nhận / đơn nháp / lịch hẹn:\n' +
             '- Việc cần làm tiếp theo:\n' +
             'Tuyệt đối KHÔNG chép lại số CCCD, số thẻ ngân hàng, mã OTP hay mật khẩu. Không bịa thêm dữ liệu chưa xuất hiện.',
         },
@@ -449,6 +582,7 @@ export async function compactConversationThread(
           content: `${prevSummary ? `Bản tóm tắt cũ:\n${prevSummary}\n\n` : ''}Các tin nhắn cần nén thêm:\n${transcript}`,
         },
       ],
+      reasoningMode: 'instruct',
       maxTokens: 2048,
       temperature: 0.2,
     });
@@ -472,6 +606,7 @@ export async function compactConversationThread(
         $set: {
           rollingSummaryEnc: encStr(nextSummary),
           compactedThroughSeq: maxCompactSeq,
+          uncompactedTokens: remainingTokens,
           lastCompactedAt: nowIso,
           updatedAt: nowIso,
           compacting: false,
@@ -630,6 +765,20 @@ export async function deleteConversationMemory(userId: string, threadId: string)
   return true;
 }
 
+export async function updateThreadMemoryBudget(input: {
+  userId: string;
+  threadId: string;
+  memoryBudgetTokens: number;
+}): Promise<MemoryBudgetTier | null> {
+  const tier = normalizeMemoryBudgetTier(input.memoryBudgetTokens);
+  const db = await getDb();
+  const res = await db.collection<ConversationThreadDoc>('conversation_threads').updateOne(
+    { userId: input.userId, id: input.threadId },
+    { $set: { memoryBudgetTokens: tier, updatedAt: new Date().toISOString() } }
+  );
+  return res.matchedCount > 0 ? tier : null;
+}
+
 export async function listUserConversationThreads(
   userId: string,
   limit = 25
@@ -659,6 +808,10 @@ export async function listUserConversationThreads(
       isPausedByHuman: pauseUntilMs > nowMs,
       humanTakeoverUntil: pauseUntilMs > nowMs ? d.humanTakeoverUntil : undefined,
       escalationReason: pauseUntilMs > nowMs ? d.escalationReason : undefined,
+      memoryBudgetTokens: normalizeMemoryBudgetTier(d.memoryBudgetTokens),
+      uncompactedTokens: Math.max(0, d.uncompactedTokens ?? 0),
+      totalTokensRecorded: Math.max(0, d.totalTokensRecorded ?? 0),
+      mediaCount: Math.max(0, d.mediaCount ?? 0),
       uncompactedCount: Math.max(0, d.lastSeq - d.compactedThroughSeq),
       totalMessages: d.lastSeq || 0,
       compactCount: d.compactCount || 0,

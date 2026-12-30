@@ -89,6 +89,25 @@ export function ConversationMemoryPanel() {
     }
   };
 
+  const handleBudgetChange = async (threadId: string, memoryBudgetTokens: number) => {
+    setBusyId(`budget-${threadId}`);
+    setNotice('');
+    setError('');
+    try {
+      const res = await fetch(`/api/workspace/conversations/${encodeURIComponent(threadId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_budget', memoryBudgetTokens }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setError(data.error || 'Không thể cập nhật ngân sách token.');
+      else setNotice(data.message || 'Đã cập nhật ngân sách token.');
+      await loadThreads();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDelete = async (t: ThreadSummaryView) => {
     if (
       !window.confirm(
@@ -128,7 +147,7 @@ export function ConversationMemoryPanel() {
           </span>
           <span className="inline-flex items-center gap-1 font-semibold text-[#334155]">
             <Brain className="h-3.5 w-3.5 text-[#7C3AED]" />
-            Auto-Compact mỗi 14 tin (giữ chồng lấn 6 tin mới nhất)
+            Auto-Compact theo Token Budget (trần gốc 256K · mặc định 32K · nén ở 75%)
           </span>
         </div>
 
@@ -185,7 +204,10 @@ export function ConversationMemoryPanel() {
                 label: t.channelFamily.slice(0, 3).toUpperCase(),
                 color: '#475569',
               };
-              const ratio = Math.min(100, Math.round((t.uncompactedCount / 14) * 100));
+              const budget = t.memoryBudgetTokens || 32000;
+              const triggerTok = Math.round(budget * 0.75);
+              const ratio = Math.min(100, Math.round((t.uncompactedTokens / Math.max(1, triggerTok)) * 100));
+              const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K` : String(n));
               return (
                 <div
                   key={t.id}
@@ -220,9 +242,9 @@ export function ConversationMemoryPanel() {
 
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#64748B]">
                       <span>
-                        Tổng <strong className="text-[#0F172A]">{t.totalMessages}</strong> tin ·{' '}
-                        <strong className="text-[#0369A1]">{t.uncompactedCount}/14</strong> trước
-                        khi tự nén
+                        <strong className="text-[#0369A1]">{fmtK(t.uncompactedTokens)}</strong> /{' '}
+                        <strong className="text-[#0F172A]">{fmtK(budget)}</strong> token (nén ở 75%) ·{' '}
+                        {t.totalMessages} tin{t.mediaCount > 0 ? ` · ${t.mediaCount} ảnh/file` : ''}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-20 h-1.5 rounded-full bg-[#E2E8F0] overflow-hidden inline-block">
@@ -235,6 +257,18 @@ export function ConversationMemoryPanel() {
                           {t.compactCount} lần nén{t.hasSummary ? ' ✓' : ''}
                         </span>
                       </span>
+                      <select
+                        aria-label="Ngân sách token bộ nhớ"
+                        value={budget}
+                        disabled={busyId === `budget-${t.id}`}
+                        onChange={(e) => void handleBudgetChange(t.id, Number(e.target.value))}
+                        className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#334155] cursor-pointer"
+                      >
+                        <option value={16000}>16K tok</option>
+                        <option value={32000}>32K tok</option>
+                        <option value={64000}>64K tok</option>
+                        <option value={128000}>128K tok</option>
+                      </select>
                       {t.productInterest && (
                         <span className="text-[#0F172A] truncate max-w-[260px]">
                           Quan tâm: <strong>{t.productInterest}</strong>

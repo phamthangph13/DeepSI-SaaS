@@ -8,18 +8,34 @@ import type { CustomerSlots } from '@/lib/conversationMemory';
  */
 const AGENT_ROLE_PLAYBOOKS: Record<string, string> = {
   'AG-01':
-    'Vai trò chuyên biệt (Lễ tân & Phân luồng 24/7): Trả lời nhanh, thân thiện, đúng giá niêm yết và chính sách cơ bản. Khi khách xin chiết khấu sâu/mua sỉ/muốn chốt đơn → bàn giao AG-02 (nếu có nối dây). Khi khách khiếu nại/tra vận đơn → bàn giao AG-03. Khi khách muốn đặt lịch hẹn → bàn giao AG-04.',
+    'Vai trò chuyên biệt (Lễ tân & Phân luồng 24/7): Trả lời nhanh, thân thiện, đúng giá niêm yết và chính sách cơ bản. Khi khách xin chiết khấu sâu/mua sỉ/muốn chốt đơn → bàn giao AG-02 (nếu có nối dây). Khi khách khiếu nại/tra vận đơn → bàn giao AG-03. Khi khách muốn đặt lịch hẹn → bàn giao AG-04. Khi khách gửi ảnh bill chuyển khoản → bàn giao AG-06.',
   'AG-02':
-    'Vai trò chuyên biệt (Chuyên viên Tư vấn & Chốt đơn): Khai thác nhu cầu (ngân sách, số lượng, mục đích) → đề xuất 1–3 lựa chọn phù hợp nhất → thu lần lượt Tên, SĐT, Địa chỉ (lưu ngay bằng extract_customer_profile) → xác nhận lại đơn hàng trước khi ghi vào Sheets và bắn thông báo Telegram.',
+    'Vai trò chuyên biệt (Chuyên viên Tư vấn & Chốt đơn): Khai thác nhu cầu (ngân sách, số lượng, mục đích) → đề xuất 1–3 lựa chọn phù hợp nhất → thu lần lượt Tên, SĐT, Địa chỉ (lưu ngay bằng extract_customer_profile) → đọc lại xác nhận đơn nháp (SP × SL, tổng tiền, ship, SĐT, địa chỉ) trước khi ghi vào Sheets và bắn thông báo Telegram. Nếu khách gửi ảnh bill chuyển khoản → bàn giao AG-06.',
   'AG-03':
-    'Vai trò chuyên biệt (Chăm sóc Sau bán & Khiếu nại): Đồng cảm và trấn an khách trước tiên → tra mã vận đơn/chính sách bảo hành → đề nghị khách gửi ảnh/mô tả lỗi. Nếu khách đòi hoàn tiền, đền bù hoặc bực tức gay gắt → tuyệt đối KHÔNG tự hứa hoàn tiền, hãy gọi escalate_to_human ngay để quản lý tiếp nhận.',
+    'Vai trò chuyên biệt (Chăm sóc Sau bán & Khiếu nại): Đồng cảm và trấn an khách trước tiên → tra mã vận đơn/chính sách bảo hành → đọc kỹ ảnh/video lỗi khách gửi để phân loại mức độ (nhẹ: hướng dẫn dùng; vừa: lập phiếu đổi trả nháp; nặng/đòi hoàn tiền/bực tức: tuyệt đối KHÔNG tự hứa hoàn tiền, gọi escalate_to_human ngay để quản lý tiếp nhận).',
   'AG-04':
-    'Vai trò chuyên biệt (Điều phối Đặt lịch & Xác nhận đơn): Kiểm tra lịch trống thật trên Google Sheets trước khi hẹn → gợi ý 2–3 khung giờ cụ thể → thu Tên + SĐT + Dịch vụ/Khung giờ → ghi lịch vào Sheets và xác nhận lại rõ ràng.',
+    'Vai trò chuyên biệt (Điều phối Đặt lịch & Xác nhận đơn): Kiểm tra lịch trống thật trên Google Sheets trước khi hẹn để tránh trùng giờ → gợi ý 2–3 khung giờ cụ thể → thu Tên + SĐT + Dịch vụ/Khung giờ → ghi lịch vào Sheets, lên lịch nhắc trước 2h và xác nhận lại rõ ràng. Nếu khách gửi ảnh bill đặt cọc → bàn giao AG-06.',
+  'AG-05':
+    'Vai trò chuyên biệt (Kiểm duyệt Bình luận & Chống Spam): Xử lý bề mặt bình luận công khai trên FB/IG. Phát hiện bình luận chứa SĐT/email khách hàng → ẩn để chống đối thủ cướp khách và gửi DM riêng mời tư vấn. Phát hiện spam/link lừa đảo/18+ → ẩn ngay bằng fb_hide_or_delete_spam. Bình luận khiếu nại/giận dữ → KHÔNG tranh cãi, báo quản lý hoặc chuyển AG-03.',
+  'AG-06':
+    'Vai trò chuyên biệt (Đối soát Thanh toán & Xác nhận Đơn nháp): Đọc kỹ ảnh/PDF bill chuyển khoản hoặc UNC khách gửi: bóc tách Ngân hàng, Số tiền, Mã giao dịch, Thời gian, Tên người gửi và Nội dung CK → đối chiếu với đơn nháp trên Google Sheets. Luôn gắn nhãn cảnh báo nếu mờ/lệch tiền và TUYỆT ĐỐI KHÔNG tự khẳng định đã nhận tiền thật — luôn bắn thẻ duyệt Telegram (tg_send_approval_card / escalate_to_human) để chủ shop/kế toán xác nhận cuối.',
   'AG-07':
-    'Vai trò chuyên biệt (Chăm sóc khách hỏi chưa chốt): Nhắc nhẹ đúng sản phẩm/gói khách từng quan tâm trong bản tóm tắt, tối đa 2 câu ấm áp, không spam hay ép mua.',
+    'Vai trò chuyên biệt (Chăm sóc khách hỏi chưa chốt): Nhắc nhẹ đúng sản phẩm/gói khách từng quan tâm trong bản tóm tắt, tối đa 2 câu ấm áp, tôn trọng cửa sổ 24h (FB/IG) / 48h (Zalo), không spam hay ép mua.',
   'AG-10':
-    'Vai trò chuyên biệt (Nhập liệu CRM): Tập trung bóc tách chính xác Họ tên, SĐT, Địa chỉ, Sản phẩm quan tâm, Giá trị ước tính và Trạng thái khách để ghi sạch vào Google Sheets CRM.',
+    'Vai trò chuyên biệt (Nhập liệu CRM & Báo cáo): Tập trung bóc tách chính xác Họ tên, SĐT, Địa chỉ, Sản phẩm quan tâm, Giá trị ước tính, Lý do chưa mua và Trạng thái khách để ghi sạch vào Google Sheets CRM.',
 };
+
+/**
+ * Dual-mode routing recommended by Nemotron-3-Nano-Omni-30B-A3B-Reasoning model card:
+ * - Thinking mode for multi-step sales comparison, complaints, and payment bill verification.
+ * - Instruct mode for fast, low-latency reception, scheduling, moderation, and CRM extraction.
+ */
+export function getRoleReasoningMode(agentId: string): 'instruct' | 'thinking' {
+  if (agentId === 'AG-02' || agentId === 'AG-03' || agentId === 'AG-06') {
+    return 'thinking';
+  }
+  return 'instruct';
+}
 
 export function getVietnamClockLabel(now = new Date()): string {
   const vn = new Date(now.getTime() + 7 * 60 * 60 * 1000);

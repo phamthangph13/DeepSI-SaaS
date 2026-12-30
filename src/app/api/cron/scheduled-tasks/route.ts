@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { listDueScheduledTasks } from '@/lib/cmsStore';
 import { findUserById } from '@/lib/saasStore';
 import { executeScheduledTask } from '@/lib/scheduleRunner';
+import { runAg07IdleFollowups, runAg10CrmSync } from '@/lib/proactiveWorkers';
 
 function isAuthorizedCron(request: Request): boolean {
   const secret = process.env.CRON_SECRET?.trim();
@@ -30,11 +31,17 @@ async function runDueTasks(request: Request) {
     }
   }
 
+  const [ag07, ag10] = await Promise.all([
+    runAg07IdleFollowups(10).catch(() => ({ checked: 0, sent: 0, skipped: 0 })),
+    runAg10CrmSync(10).catch(() => ({ checked: 0, synced: 0 })),
+  ]);
+
   return NextResponse.json({
     ok: true,
     checkedAt: nowIso,
     processed: results.length,
     results,
+    proactive: { ag07, ag10 },
   });
 }
 

@@ -4,6 +4,7 @@ import {
   compactConversationThread,
   deleteConversationMemory,
   setThreadPauseById,
+  updateThreadMemoryBudget,
 } from '@/lib/conversationMemory';
 
 export async function POST(
@@ -57,6 +58,23 @@ export async function POST(
         action === 'pause'
           ? 'Đã tạm khóa AI 2 giờ trên hội thoại này để bạn trực tiếp trả lời.'
           : 'Đã bật lại AI cho hội thoại này!',
+    });
+  }
+
+  if (action === 'set_budget') {
+    const budget = Number(body.memoryBudgetTokens);
+    const updated = await updateThreadMemoryBudget({
+      userId: auth.user.id,
+      threadId,
+      memoryBudgetTokens: budget,
+    });
+    if (!updated) {
+      return NextResponse.json({ error: 'Không tìm thấy hội thoại.' }, { status: 404 });
+    }
+    return NextResponse.json({
+      ok: true,
+      memoryBudgetTokens: updated,
+      message: `Đã cập nhật ngân sách bộ nhớ lên ${Math.round(updated / 1000)}K token!`,
     });
   }
 

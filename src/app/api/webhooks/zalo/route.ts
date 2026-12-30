@@ -9,6 +9,7 @@ import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { isWithinOperatingSchedule } from '@/lib/governance';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
+import { ingestIncomingAttachments, inferAttachmentKind } from '@/lib/mediaIngestion';
 import { callZaloOaApi, sendZaloCustomerMessage, storeZaloMessage } from '@/lib/zaloOaApi';
 
 export const maxDuration = 60;
@@ -166,10 +167,36 @@ export async function POST(request: Request) {
         return;
       }
 
+      const rawAttachments = Array.isArray(payload.message?.attachments)
+        ? payload.message!.attachments!
+        : [];
+      const mediaResult =
+        rawAttachments.length > 0
+          ? await ingestIncomingAttachments(
+              rawAttachments.map((a) => ({
+                kind:
+                  a.type === 'image'
+                    ? 'image'
+                    : a.type === 'audio' || a.type === 'voice'
+                      ? 'audio'
+                      : a.type === 'video'
+                        ? 'video'
+                        : inferAttachmentKind(undefined, a.payload?.description || a.type),
+                url: a.payload?.url,
+                name: a.payload?.description || a.type || 'zalo-attachment',
+                sourcePlatform: 'Zalo OA',
+              })),
+              { maxAttachments: 3 }
+            )
+          : null;
+      const effectiveIncomingText = mediaResult?.summaryText
+        ? [payload.message?.text?.trim(), mediaResult.summaryText].filter(Boolean).join('\n\n')
+        : incomingText;
+
     const orch = await runAgenticWorkflow({
       user,
       connection: conn,
-      incomingText,
+      incomingText: effectiveIncomingText,
       isComment: false,
       targetRecipientId: senderId,
       customerName: zaloCustomerName,
@@ -177,6 +204,10 @@ export async function POST(request: Request) {
       dryRun: false,
       webhookAutoDeliversReply: true,
       autoCompact: true,
+      mediaParts: mediaResult?.activeTurnParts,
+      mediaCount: mediaResult?.mediaCount,
+      mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
+      sensitiveMediaWarning: mediaResult?.sensitiveWarning,
     });
     if (orch.skippedByHumanPause) return;
 

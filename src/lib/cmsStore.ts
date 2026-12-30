@@ -102,6 +102,7 @@ export interface AgentWorkflowTemplate {
   targetConnectionIds?: string[];
   docScopeMode?: 'all-active' | 'selected';
   allowedDocIds?: string[];
+  memoryBudgetTokens?: 16000 | 32000 | 64000 | 128000;
   operatingSchedule?: OperatingSchedule;
   isRunning: boolean;
   lastStartedAt?: string;
@@ -971,6 +972,7 @@ export async function createUserWorkflowTemplate(input: {
   targetConnectionIds?: string[];
   docScopeMode?: 'all-active' | 'selected';
   allowedDocIds?: string[];
+  memoryBudgetTokens?: 16000 | 32000 | 64000 | 128000;
   operatingSchedule?: OperatingSchedule;
 }): Promise<AgentWorkflowTemplate> {
   const db = await getDb();
@@ -1006,6 +1008,7 @@ export async function updateUserWorkflowTemplate(input: {
   targetConnectionIds?: string[];
   docScopeMode?: 'all-active' | 'selected';
   allowedDocIds?: string[];
+  memoryBudgetTokens?: 16000 | 32000 | 64000 | 128000;
   operatingSchedule?: OperatingSchedule;
 }): Promise<AgentWorkflowTemplate | null> {
   const db = await getDb();
