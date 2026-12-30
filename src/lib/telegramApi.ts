@@ -89,6 +89,17 @@ export async function sendTelegramMessage(input: {
   });
 }
 
+export async function sendTelegramChatAction(
+  botToken: string,
+  chatId: string | number,
+  action: 'typing' | 'upload_photo' | 'upload_document' = 'typing'
+) {
+  return callTelegramApi<boolean>(botToken, 'sendChatAction', {
+    chat_id: chatId,
+    action,
+  }).catch(() => ({ ok: false }));
+}
+
 export async function answerTelegramCallbackQuery(input: {
   botToken: string;
   callbackQueryId: string;

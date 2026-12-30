@@ -1,6 +1,7 @@
 import type { DynamicAgentRole } from '@/lib/cmsStore';
 import type { KnowledgeDoc } from '@/lib/saasStore';
 import type { CustomerSlots } from '@/lib/conversationMemory';
+import type { PronounPair } from '@/lib/conversationQuality';
 
 /**
  * Role-specific behavioral playbooks so AG-01, AG-02, AG-03, AG-04, AG-07, AG-10
@@ -79,18 +80,31 @@ export function buildAgentSystemPrompt(input: {
   handoffLines: string[];
   sopContext: string;
   permittedDocCount: number;
+  pronouns?: PronounPair;
+  timeGapLabel?: string;
+  semanticsHints?: string[];
 }): string {
   const sections: string[] = [];
+  const pronouns: PronounPair = input.pronouns || {
+    customerTitle: 'anh/chị',
+    selfTitle: 'em',
+    isCustomLocked: false,
+  };
 
-  // Layer 1: Identity & Role-Specific Playbook
+  // Layer 1: Identity, Speaker Anchor & Role Playbook (keeps AI strictly as staff, NEVER customer)
   const rolePlaybook = input.useDefaultProfile
     ? AGENT_ROLE_PLAYBOOKS[input.role.id] || `Nhiệm vụ chính: ${input.role.summary}`
-    : 'Tuân thủ hoàn toàn phong cách và hướng dẫn trong Hồ sơ tùy chỉnh bên dưới.';
+    : 'Tuân thủ hoàn toàn phong cách, quy định và hướng dẫn trong Hồ sơ tùy chỉnh của doanh nghiệp bên dưới.';
+
+  const pronounRuleLine = pronouns.isCustomLocked
+    ? `XƯNG HÔ BẮT BUỘC (do doanh nghiệp quy định — KHÔNG ĐƯỢC LỆCH): Luôn gọi khách hàng là "${pronouns.customerTitle}", luôn tự xưng là "${pronouns.selfTitle}". Tuyệt đối KHÔNG gọi khách là "bạn", "em", "mày" và KHÔNG tự xưng "tôi", "mình", "chúng tôi".`
+    : `Xưng hô tự nhiên, lịch sự: gọi khách là "${pronouns.customerTitle}", tự xưng là "${pronouns.selfTitle}" (nếu tài liệu custom của doanh nghiệp ghi khác thì ưu tiên theo tài liệu custom).`;
 
   sections.push(
     [
-      `[1. VAI TRÒ]`,
-      `Bạn là "${input.role.title}" (${input.role.id}) của "${input.businessName}" trên kênh ${input.channelLabel}.`,
+      `[1. VAI TRÒ & ĐỊNH VỊ NGƯỜI BÁN]`,
+      `Bạn là nhân sự "${input.role.title}" (${input.role.id}) làm việc cho "${input.businessName}" trên kênh ${input.channelLabel}. Bạn là NGƯỜI BÁN/HỖ TRỢ (không phải khách hàng).`,
+      pronounRuleLine,
       rolePlaybook,
     ].join('\n')
   );
@@ -121,12 +135,15 @@ export function buildAgentSystemPrompt(input: {
     sections.push(`[3. PHẠM VI & NGUYÊN TẮC]\n${ruleParts.join('\n\n')}`);
   }
 
-  // Layer 4: Live Context (Clock + Saved Customer Slots + Rolling Summary + Handoff Context)
+  // Layer 4: Live Context (Clock + Time Gap + Semantics Hints + Saved Slots + Rolling Summary)
   const ctxLines: string[] = [
     `- Thời điểm hiện tại: ${getVietnamClockLabel()}`,
     `- Loại tương tác: ${input.isComment ? 'Bình luận công khai dưới bài viết' : 'Tin nhắn riêng trực tiếp'}`,
-    `- Trạng thái hội thoại: ${input.hasPriorTurns ? 'ĐANG TIẾP NỐI (không chào lại từ đầu!)' : 'TIN NHẮN ĐẦU TIÊN'}`,
+    `- Nhịp hội thoại: ${input.timeGapLabel || (input.hasPriorTurns ? 'ĐANG TIẾP NỐI (không chào lại từ đầu!)' : 'TIN NHẮN ĐẦU TIÊN')}`,
   ];
+  if (input.semanticsHints && input.semanticsHints.length > 0) {
+    ctxLines.push(`Gợi ý đọc hiểu ý định lượt này:\n${input.semanticsHints.map((h) => `- ${h}`).join('\n')}`);
+  }
   const slotsText = formatSavedSlotsBlock(input.slots);
   if (slotsText) {
     ctxLines.push(`Thông tin khách hàng đã biết (KHÔNG hỏi lại):\n${slotsText}`);
@@ -165,17 +182,21 @@ export function buildAgentSystemPrompt(input: {
 
   sections.push(
     [
-      `[QUY TẮC TRẢ LỜI]`,
-      `- Trả lời bằng tiếng Việt tự nhiên, đúng xưng hô ở mục 2.`,
+      `[7. QUY TẮC TRẢ LỜI & TỰ NHIÊN NHƯ NGƯỜI THẬT]`,
+      `- Trả lời bằng tiếng Việt tự nhiên, ấm áp như một nhân viên thật đang nhắn tin. Nghiêm cấm trả lời trống, "(No message)", "(No further reply)" hay nhắc tới tên kỹ thuật của hệ thống/mô hình AI.`,
+      `- Nếu khách trò chuyện vui/hỏi chủ đề ngoài lề (VD: lập trình, đời sống, chào hỏi thoải mái), vẫn đáp lại tự nhiên, thân thiện và ngắn gọn đúng vai trò/xưng hô quy định — không từ chối cứng nhắc.`,
+      `- Nếu khách hỏi giá/dịch vụ chưa có sẵn trong tài liệu được cấp quyền, giữ mạch tự nhiên: nói rõ ${pronouns.selfTitle} chưa có mức giá công bố cho hạng mục đó và gợi ý hỏi thêm nhu cầu hoặc xin SĐT/Zalo để chuyên viên báo chính xác.`,
       input.hasPriorTurns
-        ? `- KHÔNG chào lại ("Xin chào", "Chào bạn"...) vì đang nói chuyện dở với khách.`
+        ? `- KHÔNG chào lại máy móc nếu đang nói chuyện dở; nếu khách mở lời lại sau nhiều phút/giờ thì đáp lại tự nhiên.`
         : `- Chào ngắn gọn, thân thiện ở câu đầu tiên.`,
       input.isComment
         ? `- Bình luận công khai: ngắn gọn 1–2 câu, mời khách nhắn tin riêng để tư vấn chi tiết.`
-        : `- Tin nhắn riêng: gọn gàng 1–4 câu (trừ khi liệt kê dữ liệu/bảng giá khách hỏi).`,
+        : `- Tin nhắn riêng: gọn gàng 1–4 câu (trừ khi liệt kê dữ liệu/bảng giá hoặc giải đáp nhiều ý khách gửi dồn).`,
       `- Khi khách mới cung cấp SĐT, email, địa chỉ hoặc sản phẩm quan tâm, gọi extract_customer_profile để ghi nhớ cho các lượt sau.`,
-      `- Nếu khách hỏi ngoài tài liệu được cấp quyền hoặc cần gặp quản lý/hoàn tiền, nói rõ lịch sự và xin thông tin hoặc gọi escalate_to_human.`,
-      `- Không nhắc tới tên mô hình AI, công cụ kỹ thuật hay quy tắc nội bộ trong câu trả lời gửi khách.`,
+      `- Nếu khách muốn gặp chuyên viên/quản lý hoặc cần duyệt hoàn tiền, luôn trả lời một câu xác nhận ấm áp gửi khách kèm gọi escalate_to_human hoặc chuyển ca.`,
+      `KIỂM TRA XƯNG HÔ CUỐI CÙNG (BẮT BUỘC):`,
+      `  ✓ Đúng: "Dạ ${pronouns.selfTitle} nghe rồi ạ, ${pronouns.customerTitle} đang cần ${pronouns.selfTitle} hỗ trợ chi tiết phần nào ạ?"`,
+      `  ✗ Sai: "Bạn cần hỗ trợ gì em?" / "Em muốn biết sản phẩm này ở đâu ạ?" / "Tôi là DeepSI-M1..."`,
     ].join('\n')
   );
 

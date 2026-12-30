@@ -8,8 +8,8 @@ import {
 import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { isWithinOperatingSchedule } from '@/lib/governance';
-import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
-import { ingestIncomingAttachments, inferAttachmentKind } from '@/lib/mediaIngestion';
+import { runCoalescedCustomerTurn } from '@/lib/turnRunner';
+import { inferAttachmentKind } from '@/lib/mediaIngestion';
 import { callZaloOaApi, sendZaloCustomerMessage, storeZaloMessage } from '@/lib/zaloOaApi';
 
 export const maxDuration = 60;
@@ -170,80 +170,75 @@ export async function POST(request: Request) {
       const rawAttachments = Array.isArray(payload.message?.attachments)
         ? payload.message!.attachments!
         : [];
-      const mediaResult =
-        rawAttachments.length > 0
-          ? await ingestIncomingAttachments(
-              rawAttachments.map((a) => ({
-                kind:
-                  a.type === 'image'
-                    ? 'image'
-                    : a.type === 'audio' || a.type === 'voice'
-                      ? 'audio'
-                      : a.type === 'video'
-                        ? 'video'
-                        : inferAttachmentKind(undefined, a.payload?.description || a.type),
-                url: a.payload?.url,
-                name: a.payload?.description || a.type || 'zalo-attachment',
-                sourcePlatform: 'Zalo OA',
-              })),
-              { maxAttachments: 3 }
-            )
-          : null;
-      const effectiveIncomingText = mediaResult?.summaryText
-        ? [payload.message?.text?.trim(), mediaResult.summaryText].filter(Boolean).join('\n\n')
-        : incomingText;
+      const turn = await runCoalescedCustomerTurn({
+        user,
+        connection: conn,
+        channelFamily: 'zalo',
+        senderId,
+        customerName: zaloCustomerName,
+        msgId: zaloMsgId,
+        text: payload.message?.text?.trim() || '',
+        attachments: rawAttachments.map((a) => ({
+          kind:
+            a.type === 'image'
+              ? 'image'
+              : a.type === 'audio' || a.type === 'voice'
+                ? 'audio'
+                : a.type === 'video'
+                  ? 'video'
+                  : inferAttachmentKind(undefined, a.payload?.description || a.type),
+          url: a.payload?.url,
+          name: a.payload?.description || a.type || 'zalo-attachment',
+          sourcePlatform: 'Zalo OA',
+        })),
+        providerTs: Number(payload.timestamp || 0) || undefined,
+        template: activeTemplate,
+        dryRun: false,
+        maxBubbles: 2,
+      });
+      if (turn.kind !== 'reply') return;
 
-    const orch = await runAgenticWorkflow({
-      user,
-      connection: conn,
-      incomingText: effectiveIncomingText,
-      isComment: false,
-      targetRecipientId: senderId,
-      customerName: zaloCustomerName,
-      templateOverride: activeTemplate,
-      dryRun: false,
-      webhookAutoDeliversReply: true,
-      autoCompact: true,
-      mediaParts: mediaResult?.activeTurnParts,
-      mediaCount: mediaResult?.mediaCount,
-      mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
-      sensitiveMediaWarning: mediaResult?.sensitiveWarning,
-    });
-    if (orch.skippedByHumanPause) return;
+      let lastSendRes: { ok: boolean; errorCode?: number; message?: string; data?: { message_id?: string } } = {
+        ok: false,
+      };
+      for (let bIdx = 0; bIdx < turn.bubbles.length; bIdx++) {
+        if (bIdx > 0) await new Promise((r) => setTimeout(r, 650));
+        lastSendRes = await sendZaloCustomerMessage({
+          userId: senderId,
+          text: turn.bubbles[bIdx],
+          connectionId: conn.id,
+          tokenBundle: tokens,
+        });
+      }
 
-    const sendRes = await sendZaloCustomerMessage({
-      userId: senderId,
-      text: orch.replyText,
-      connectionId: conn.id,
-      tokenBundle: tokens,
-    });
+      if (lastSendRes.ok) {
+        await storeZaloMessage({
+          id: lastSendRes.data?.message_id || `zl-out-${Date.now()}`,
+          userId: user.id,
+          connectionId: conn.id,
+          customerId: senderId,
+          customerName: conn.accountLabel,
+          isPage: true,
+          text: turn.replyText,
+          createdAt: new Date().toISOString(),
+        });
+      }
 
-    if (sendRes.ok) {
-      await storeZaloMessage({
-        id: sendRes.data?.message_id || `zl-out-${Date.now()}`,
+      await recordSocialAutomationEvent({
         userId: user.id,
         connectionId: conn.id,
-        customerId: senderId,
-        customerName: conn.accountLabel,
-        isPage: true,
-        text: orch.replyText,
-        createdAt: new Date().toISOString(),
+        agentId: turn.agentId,
+        platformName: conn.accountLabel,
+        kind: 'messenger_reply',
+        incomingText: turn.combinedText,
+        outputText: turn.replyText,
+        externalId: lastSendRes.data?.message_id,
+        provider: turn.provider,
+        status: lastSendRes.ok ? 'success' : 'failed',
+        errorMessage: lastSendRes.ok
+          ? undefined
+          : `Zalo (${lastSendRes.errorCode}): ${lastSendRes.message}`,
       });
-    }
-
-    await recordSocialAutomationEvent({
-      userId: user.id,
-      connectionId: conn.id,
-      agentId: orch.finalAgentId,
-      platformName: conn.accountLabel,
-      kind: 'messenger_reply',
-      incomingText,
-      outputText: orch.replyText,
-      externalId: sendRes.data?.message_id,
-      provider: orch.provider,
-      status: sendRes.ok ? 'success' : 'failed',
-      errorMessage: sendRes.ok ? undefined : `Zalo (${sendRes.errorCode}): ${sendRes.message}`,
-    });
     } catch {
       // Prevent unhandled background errors
     }

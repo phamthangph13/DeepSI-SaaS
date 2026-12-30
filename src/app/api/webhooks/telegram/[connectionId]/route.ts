@@ -10,10 +10,11 @@ import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { getAppOrigin } from '@/lib/platformOAuthCallback';
 import { isWithinOperatingSchedule } from '@/lib/governance';
-import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
-import { ingestIncomingAttachments, type NormalizedAttachment } from '@/lib/mediaIngestion';
+import { runCoalescedCustomerTurn } from '@/lib/turnRunner';
+import { type NormalizedAttachment } from '@/lib/mediaIngestion';
 import {
   fetchTelegramFileBinary,
+  sendTelegramChatAction,
   sendTelegramMessage,
   storeTelegramMessage,
   type TelegramStoredAttachment,
@@ -269,38 +270,27 @@ export async function POST(
         });
       }
     }
-    const mediaResult =
-      normalizedTgAttachments.length > 0
-        ? await ingestIncomingAttachments(normalizedTgAttachments, { maxAttachments: 3 })
-        : null;
-    const incomingSummary = [
-      text || (attachments.length > 0 ? `[Khách hàng gửi ${attachments.map((a) => a.name).join(', ')}]` : ''),
-      mediaResult?.summaryText || '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-    const orch = await runAgenticWorkflow({
+    const turn = await runCoalescedCustomerTurn({
       user,
       connection: conn,
-      incomingText: incomingSummary,
-      isComment: false,
-      targetRecipientId: chatId,
+      channelFamily: 'telegram',
+      senderId: chatId,
       customerName: fromName,
-      templateOverride: activeTemplate,
+      msgId: String(msg.message_id || crypto.randomBytes(4).toString('hex')),
+      text,
+      attachments: normalizedTgAttachments,
+      providerTs: msg.date ? msg.date * 1000 : undefined,
+      template: activeTemplate,
       dryRun: false,
-      webhookAutoDeliversReply: true,
-      autoCompact: true,
-      mediaParts: mediaResult?.activeTurnParts,
-      mediaCount: mediaResult?.mediaCount,
-      mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
-      sensitiveMediaWarning: mediaResult?.sensitiveWarning,
+      maxBubbles: 1,
+      onTypingStart: () => sendTelegramChatAction(botToken, chatId, 'typing'),
     });
-    if (orch.skippedByHumanPause) return;
+    if (turn.kind !== 'reply') return;
 
     const sent = await sendTelegramMessage({
       botToken,
       chatId,
-      text: orch.replyText,
+      text: turn.replyText,
     });
 
     if (sent.ok) {
@@ -314,7 +304,7 @@ export async function POST(
         fromId: String(tokens.botId || 'bot'),
         fromName: conn.accountLabel,
         isBot: true,
-        text: orch.replyText,
+        text: turn.replyText,
         attachments: [],
         createdAt: new Date().toISOString(),
       });
@@ -323,13 +313,13 @@ export async function POST(
     await recordSocialAutomationEvent({
       userId: user.id,
       connectionId: conn.id,
-      agentId: orch.finalAgentId,
+      agentId: turn.agentId,
       platformName: conn.accountLabel,
       kind: 'messenger_reply',
-      incomingText: incomingSummary,
-      outputText: orch.replyText,
+      incomingText: turn.combinedText,
+      outputText: turn.replyText,
       externalId: sent.result?.message_id ? String(sent.result.message_id) : undefined,
-      provider: orch.provider,
+      provider: turn.provider,
       status: sent.ok ? 'success' : 'failed',
       errorMessage: sent.ok ? undefined : sent.description,
     });

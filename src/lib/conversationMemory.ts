@@ -6,6 +6,7 @@ import {
   type EncryptedTokenBundle,
 } from '@/lib/platformOAuth';
 import { callDeepSIM1 } from '@/lib/aiEngine';
+import { isDegenerateOrMetaReply } from '@/lib/conversationQuality';
 
 /**
  * Token-Budget Constants anchored to base model:
@@ -139,6 +140,8 @@ export interface LoadedConversationContext {
   humanTakeoverUntil?: string;
   escalationReason?: string;
   lastCompactedAt?: string;
+  lastCustomerMessageAt?: string;
+  lastAgentReplyAt?: string;
 }
 
 export interface ThreadSummaryView {
@@ -324,7 +327,7 @@ export async function loadConversationContext(input: {
       agentId: m.agentId,
       createdAt: m.createdAt,
     }))
-    .filter((m) => m.content.trim().length > 0);
+    .filter((m) => m.content.trim().length > 0 && !isDegenerateOrMetaReply(m.content));
 
   const nowMs = Date.now();
   const pauseUntilMs = thread.humanTakeoverUntil
@@ -365,6 +368,8 @@ export async function loadConversationContext(input: {
     humanTakeoverUntil: isPausedByHuman ? thread.humanTakeoverUntil : undefined,
     escalationReason: isPausedByHuman ? thread.escalationReason : undefined,
     lastCompactedAt: thread.lastCompactedAt,
+    lastCustomerMessageAt: thread.lastCustomerMessageAt,
+    lastAgentReplyAt: thread.lastAgentReplyAt,
   };
 }
 

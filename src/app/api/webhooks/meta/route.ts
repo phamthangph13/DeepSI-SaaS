@@ -14,7 +14,8 @@ import {
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { findUserById, updateUser } from '@/lib/saasStore';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
-import { ingestIncomingAttachments, inferAttachmentKind } from '@/lib/mediaIngestion';
+import { runCoalescedCustomerTurn } from '@/lib/turnRunner';
+import { inferAttachmentKind } from '@/lib/mediaIngestion';
 import { createPendingApproval } from '@/lib/approvals';
 
 export const maxDuration = 60;
@@ -213,38 +214,7 @@ export async function POST(request: Request) {
             if (!senderId || (!rawText && rawIgAtts.length === 0) || isEcho || senderId === igAccountId) continue;
             if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
             if (mid && !(await claimWebhookEventOnce(`ig-dm:${mid}`))) continue;
-            const dedupKey = rawText.toLowerCase() || rawIgAtts.map((a) => a.type || 'media').join(',');
-            const igCoolHash = crypto
-              .createHash('sha1')
-              .update(`${igAccountId}:${senderId}:${dedupKey}`)
-              .digest('hex')
-              .slice(0, 16);
-            if (!(await claimWebhookEventOnce(`ig-cool:${igCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
-            const mediaResult =
-              rawIgAtts.length > 0
-                ? await ingestIncomingAttachments(
-                    rawIgAtts.map((a) => ({
-                      kind:
-                        a.type === 'image'
-                          ? 'image'
-                          : a.type === 'audio'
-                            ? 'audio'
-                            : a.type === 'video' || a.type === 'ig_reel'
-                              ? 'video'
-                              : inferAttachmentKind(undefined, a.type),
-                      url: a.payload?.url,
-                      name: a.type || 'instagram-media',
-                      sourcePlatform: 'Instagram DM',
-                    })),
-                    { maxAttachments: 3 }
-                  )
-                : null;
-            const text = [
-              rawText || (rawIgAtts.length > 0 ? `[Khách gửi ${rawIgAtts.map((a) => a.type || 'tệp').join(', ')}]` : ''),
-              mediaResult?.summaryText || '',
-            ]
-              .filter(Boolean)
-              .join('\n\n');
+            const text = rawText || (rawIgAtts.length > 0 ? `[Khách gửi ${rawIgAtts.map((a) => a.type || 'tệp').join(', ')}]` : '');
 
             if (!activeTemplate) {
               await recordSocialAutomationEvent({
@@ -289,37 +259,57 @@ export async function POST(request: Request) {
               graphHost: igGraphHost,
               isInstagram: true,
             });
-            const orch = await runAgenticWorkflow({
+            const turn = await runCoalescedCustomerTurn({
               user,
               connection: conn,
-              incomingText: text,
-              isComment: false,
-              targetRecipientId: senderId,
+              channelFamily: 'instagram',
+              senderId,
               customerName: igCustomerName,
-              templateOverride: activeTemplate,
+              msgId: mid,
+              text: rawText,
+              attachments: rawIgAtts.map((a) => ({
+                kind:
+                  a.type === 'image'
+                    ? 'image'
+                    : a.type === 'audio'
+                      ? 'audio'
+                      : a.type === 'video' || a.type === 'ig_reel'
+                        ? 'video'
+                        : inferAttachmentKind(undefined, a.type),
+                url: a.payload?.url,
+                name: a.type || 'instagram-media',
+                sourcePlatform: 'Instagram DM',
+              })),
+              providerTs: msgTs || undefined,
+              template: activeTemplate,
               dryRun: draftOnly,
-              webhookAutoDeliversReply: true,
-              autoCompact: true,
-              mediaParts: mediaResult?.activeTurnParts,
-              mediaCount: mediaResult?.mediaCount,
-              mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
-              sensitiveMediaWarning: mediaResult?.sensitiveWarning,
+              maxBubbles: 2,
+              onTypingStart: async () => {
+                await fetch(`https://${igGraphHost}/v21.0/me/messages`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${igAccessToken}`,
+                  },
+                  body: JSON.stringify({ recipient: { id: senderId }, sender_action: 'typing_on' }),
+                }).catch(() => undefined);
+              },
             });
-            if (orch.skippedByHumanPause) continue;
+            if (turn.kind !== 'reply') continue;
             const aiReply = {
-              text: orch.replyText,
-              provider: orch.provider,
+              text: turn.replyText,
+              provider: turn.provider,
               tokensEstimated: 0,
             };
 
-            if (draftOnly || orch.effectiveApprovalMode === 'draft-approval') {
+            if (draftOnly || turn.effectiveApprovalMode === 'draft-approval') {
               await createPendingApproval({
                 userId: user.id,
                 kind: 'draft_reply',
                 title: `Nháp trả lời Instagram DM (${conn.accountLabel})`,
-                summary: `Khách: ${formatLogText(text)}\n\nAI đề xuất:\n${aiReply.text}`,
-                agentId: orch.finalAgentId || primaryAgentId || 'AG-01',
-                agentTitle: orch.finalAgentTitle,
+                summary: `Khách: ${formatLogText(turn.combinedText)}\n\nAI đề xuất:\n${aiReply.text}`,
+                agentId: turn.agentId || primaryAgentId || 'AG-01',
+                agentTitle: turn.agentTitle,
                 connectionId: conn.id,
                 connectionLabel: conn.accountLabel,
                 platformFamily: 'instagram',
@@ -330,10 +320,10 @@ export async function POST(request: Request) {
               await recordSocialAutomationEvent({
                 userId: user.id,
                 connectionId: conn.id,
-                agentId: orch.finalAgentId || primaryAgentId,
+                agentId: turn.agentId || primaryAgentId,
                 platformName: conn.accountLabel,
                 kind: 'messenger_reply',
-                incomingText: formatLogText(text),
+                incomingText: formatLogText(turn.combinedText),
                 outputText: aiReply.text,
                 provider: aiReply.provider,
                 status: 'draft_pending',
@@ -341,37 +331,43 @@ export async function POST(request: Request) {
               continue;
             }
 
-            const sendRes = await fetch(`https://${igGraphHost}/v21.0/me/messages`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${igAccessToken}`,
-              },
-              body: JSON.stringify({
-                recipient: { id: senderId },
-                message: { text: aiReply.text },
-              }),
-            });
-            const sendJson = await sendRes.json().catch(() => ({}));
+            let sendOk = false;
+            let lastErr: string | undefined;
+            let lastMid: string | undefined;
+            for (let bIdx = 0; bIdx < turn.bubbles.length; bIdx++) {
+              if (bIdx > 0) await new Promise((r) => setTimeout(r, 650));
+              const sendRes = await fetch(`https://${igGraphHost}/v21.0/me/messages`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${igAccessToken}`,
+                },
+                body: JSON.stringify({
+                  recipient: { id: senderId },
+                  message: { text: turn.bubbles[bIdx] },
+                }),
+              });
+              const sendJson = await sendRes.json().catch(() => ({}));
+              if (sendRes.ok) {
+                sendOk = true;
+                lastMid = sendJson?.message_id ? String(sendJson.message_id) : lastMid;
+              } else {
+                lastErr = sendJson?.error?.message;
+              }
+            }
             await recordSocialAutomationEvent({
               userId: user.id,
               connectionId: conn.id,
-              agentId: primaryAgentId,
+              agentId: turn.agentId || primaryAgentId,
               platformName: conn.accountLabel,
               kind: 'messenger_reply',
-              incomingText: formatLogText(text),
+              incomingText: formatLogText(turn.combinedText),
               outputText: aiReply.text,
-              externalId: sendJson?.message_id ? String(sendJson.message_id) : undefined,
+              externalId: lastMid,
               provider: aiReply.provider,
-              status: sendRes.ok ? 'success' : 'failed',
-              errorMessage: sendRes.ok ? undefined : sendJson?.error?.message,
+              status: sendOk ? 'success' : 'failed',
+              errorMessage: sendOk ? undefined : lastErr,
             });
-            if (sendRes.ok) {
-              await updateUser(user.id, (u) => ({
-                ...u,
-                tokensUsedThisMonth: u.tokensUsedThisMonth + aiReply.tokensEstimated,
-              }));
-            }
           }
         }
 
@@ -600,38 +596,7 @@ export async function POST(request: Request) {
           if (!senderId || (!rawFbText && rawFbAtts.length === 0) || isEcho || senderId === pageId) continue;
           if (msgTs > 0 && Date.now() - msgTs > 2 * 60 * 1000) continue;
           if (mid && !(await claimWebhookEventOnce(`fb-dm:${mid}`))) continue;
-          const fbDedupKey = rawFbText.toLowerCase() || rawFbAtts.map((a) => a.type || 'media').join(',');
-          const fbCoolHash = crypto
-            .createHash('sha1')
-            .update(`${pageId}:${senderId}:${fbDedupKey}`)
-            .digest('hex')
-            .slice(0, 16);
-          if (!(await claimWebhookEventOnce(`fb-cool:${fbCoolHash}:${Math.floor(Date.now() / 60_000)}`))) continue;
-          const fbMediaResult =
-            rawFbAtts.length > 0
-              ? await ingestIncomingAttachments(
-                  rawFbAtts.map((a) => ({
-                    kind:
-                      a.type === 'image'
-                        ? 'image'
-                        : a.type === 'audio'
-                          ? 'audio'
-                          : a.type === 'video'
-                            ? 'video'
-                            : inferAttachmentKind(undefined, a.payload?.url || a.type),
-                    url: a.payload?.url,
-                    name: a.type || 'messenger-media',
-                    sourcePlatform: 'Facebook Messenger',
-                  })),
-                  { maxAttachments: 3 }
-                )
-              : null;
-          const text = [
-            rawFbText || (rawFbAtts.length > 0 ? `[Khách gửi ${rawFbAtts.map((a) => a.type || 'tệp').join(', ')}]` : ''),
-            fbMediaResult?.summaryText || '',
-          ]
-            .filter(Boolean)
-            .join('\n\n');
+          const text = rawFbText || (rawFbAtts.length > 0 ? `[Khách gửi ${rawFbAtts.map((a) => a.type || 'tệp').join(', ')}]` : '');
 
           if (!activeTemplate) {
             await recordSocialAutomationEvent({
@@ -684,37 +649,65 @@ export async function POST(request: Request) {
             accessToken: pageAccessToken,
             isInstagram: false,
           });
-          const orch = await runAgenticWorkflow({
+          const fbTurn = await runCoalescedCustomerTurn({
             user,
             connection: conn,
-            incomingText: text,
-            isComment: false,
-            targetRecipientId: senderId,
+            channelFamily: 'facebook',
+            senderId,
             customerName: fbCustomerName,
-            templateOverride: activeTemplate,
+            msgId: mid,
+            text: rawFbText,
+            attachments: rawFbAtts.map((a) => ({
+              kind:
+                a.type === 'image'
+                  ? 'image'
+                  : a.type === 'audio'
+                    ? 'audio'
+                    : a.type === 'video'
+                      ? 'video'
+                      : inferAttachmentKind(undefined, a.payload?.url || a.type),
+              url: a.payload?.url,
+              name: a.type || 'messenger-media',
+              sourcePlatform: 'Facebook Messenger',
+            })),
+            providerTs: msgTs || undefined,
+            template: activeTemplate,
             dryRun: draftOnly,
-            webhookAutoDeliversReply: true,
-            autoCompact: true,
-            mediaParts: fbMediaResult?.activeTurnParts,
-            mediaCount: fbMediaResult?.mediaCount,
-            mediaTokensEstimate: fbMediaResult?.mediaTokensEstimate,
-            sensitiveMediaWarning: fbMediaResult?.sensitiveWarning,
+            maxBubbles: 2,
+            onTypingStart: async () => {
+              await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ recipient: { id: senderId }, sender_action: 'mark_seen' }),
+                }
+              ).catch(() => undefined);
+              await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ recipient: { id: senderId }, sender_action: 'typing_on' }),
+                }
+              ).catch(() => undefined);
+            },
           });
-          if (orch.skippedByHumanPause) continue;
+          if (fbTurn.kind !== 'reply') continue;
           const aiReply = {
-            text: orch.replyText,
-            provider: orch.provider,
+            text: fbTurn.replyText,
+            provider: fbTurn.provider,
             tokensEstimated: 0,
           };
 
-          if (draftOnly || orch.effectiveApprovalMode === 'draft-approval') {
+          if (draftOnly || fbTurn.effectiveApprovalMode === 'draft-approval') {
             await createPendingApproval({
               userId: user.id,
               kind: 'draft_reply',
               title: `Nháp trả lời Messenger (${conn.accountLabel})`,
-              summary: `Khách: ${formatLogText(text)}\n\nAI đề xuất:\n${aiReply.text}`,
-              agentId: orch.finalAgentId || primaryAgentId || 'AG-01',
-              agentTitle: orch.finalAgentTitle,
+              summary: `Khách: ${formatLogText(fbTurn.combinedText)}\n\nAI đề xuất:\n${aiReply.text}`,
+              agentId: fbTurn.agentId || primaryAgentId || 'AG-01',
+              agentTitle: fbTurn.agentTitle,
               connectionId: conn.id,
               connectionLabel: conn.accountLabel,
               platformFamily: 'facebook',
@@ -725,10 +718,10 @@ export async function POST(request: Request) {
             await recordSocialAutomationEvent({
               userId: user.id,
               connectionId: conn.id,
-              agentId: orch.finalAgentId || primaryAgentId,
+              agentId: fbTurn.agentId || primaryAgentId,
               platformName: conn.accountLabel,
               kind: 'messenger_reply',
-              incomingText: formatLogText(text),
+              incomingText: formatLogText(fbTurn.combinedText),
               outputText: aiReply.text,
               provider: aiReply.provider,
               status: 'draft_pending',
@@ -736,40 +729,45 @@ export async function POST(request: Request) {
             continue;
           }
 
-          const sendRes = await fetch(
-            `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                recipient: { id: senderId },
-                messaging_type: 'RESPONSE',
-                message: { text: aiReply.text },
-              }),
+          let fbSendOk = false;
+          let fbLastErr: string | undefined;
+          let fbLastMid: string | undefined;
+          for (let bIdx = 0; bIdx < fbTurn.bubbles.length; bIdx++) {
+            if (bIdx > 0) await new Promise((r) => setTimeout(r, 650));
+            const sendRes = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  recipient: { id: senderId },
+                  messaging_type: 'RESPONSE',
+                  message: { text: fbTurn.bubbles[bIdx] },
+                }),
+              }
+            );
+            const sendJson = await sendRes.json().catch(() => ({}));
+            if (sendRes.ok) {
+              fbSendOk = true;
+              fbLastMid = sendJson?.message_id ? String(sendJson.message_id) : fbLastMid;
+            } else {
+              fbLastErr = sendJson?.error?.message;
             }
-          );
+          }
 
-          const sendJson = await sendRes.json().catch(() => ({}));
           await recordSocialAutomationEvent({
             userId: user.id,
             connectionId: conn.id,
-            agentId: primaryAgentId,
+            agentId: fbTurn.agentId || primaryAgentId,
             platformName: conn.accountLabel,
             kind: 'messenger_reply',
-            incomingText: formatLogText(text),
+            incomingText: formatLogText(fbTurn.combinedText),
             outputText: aiReply.text,
-            externalId: sendJson?.message_id ? String(sendJson.message_id) : undefined,
+            externalId: fbLastMid,
             provider: aiReply.provider,
-            status: sendRes.ok ? 'success' : 'failed',
-            errorMessage: sendRes.ok ? undefined : sendJson?.error?.message,
+            status: fbSendOk ? 'success' : 'failed',
+            errorMessage: fbSendOk ? undefined : fbLastErr,
           });
-
-          if (sendRes.ok) {
-            await updateUser(user.id, (u) => ({
-              ...u,
-              tokensUsedThisMonth: u.tokensUsedThisMonth + aiReply.tokensEstimated,
-            }));
-          }
         }
       }
 

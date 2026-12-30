@@ -64,6 +64,9 @@ export function sanitizeModelOutput(raw: string): string {
     .replace(/<parameter=[^>]*>[\s\S]*?<\/parameter>/gi, '')
     .replace(/<\/?(tool_call|function|parameter|think)[^>]*>/gi, '')
     .replace(/\b[a-z]+_[a-z_]+\s*\n\s*<parameter=[\s\S]*$/gi, '')
+    // Strip degenerate meta placeholders leaked by reasoning models
+    .replace(/^\(?\s*no\s+(?:message|further\s+reply|reply|response|output|content)\s*\)?\.?$/gi, '')
+    .replace(/^\[?\s*(?:silent|silence|empty|no\s*reply)\s*\]?\.?$/gi, '')
     .trim();
   // Clean excessive blank lines left after stripping markup
   text = text.replace(/\n{3,}/g, '\n\n').trim();

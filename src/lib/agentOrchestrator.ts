@@ -48,6 +48,16 @@ import {
   filterToolKeysForTurn,
   getRoleReasoningMode,
 } from '@/lib/promptBuilder';
+import {
+  buildNaturalFallbackReply,
+  buildSafeHandoffReply,
+  buildTurnSemanticsHint,
+  detectIdentityLeak,
+  extractPronounPair,
+  hasRoleReversal,
+  isDegenerateOrMetaReply,
+  type PronounPair,
+} from '@/lib/conversationQuality';
 
 export interface ExecutedToolLog {
   toolKey: string;
@@ -325,6 +335,17 @@ export async function runAgenticWorkflow(input: {
   let finalAgentId = currentNode?.refId || fallbackAgentId;
   let finalAgentTitle = resolveRole(finalAgentId).title;
   let usedProvider: OrchestratorResult['provider'] = 'deepsi-m1';
+  let activePronouns: PronounPair = {
+    customerTitle: 'anh/chị',
+    selfTitle: 'em',
+    isCustomLocked: false,
+  };
+  let activeSemantics: ReturnType<typeof buildTurnSemanticsHint> | null = null;
+  const effectiveBrandName =
+    input.connection?.accountLabel &&
+    !/^(CON-|PAGE-|TG-|ZL-)/i.test(input.connection.accountLabel.trim())
+      ? input.connection.accountLabel.trim()
+      : input.user.businessName;
 
   const MAX_HOPS = 3;
 
@@ -575,22 +596,31 @@ export async function runAgenticWorkflow(input: {
       }
     }
 
+    const customPersonaMerged = [
+      template ? `Đang chạy theo Quy trình: "${template.name}".` : '',
+      policy.customPersonaNote,
+      nodeCfg?.extraInstruction || '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    activePronouns = extractPronounPair(customProfileDocs, customPersonaMerged);
+    activeSemantics = buildTurnSemanticsHint({
+      incomingText: safeIncomingText,
+      hasPriorTurns: Boolean(memCtx?.hasPriorTurns),
+      lastActivityAtIso: memCtx?.lastAgentReplyAt || memCtx?.lastCustomerMessageAt,
+      pronouns: activePronouns,
+    });
+
     const systemPrompt = buildAgentSystemPrompt({
       role,
-      businessName: input.user.businessName,
+      businessName: effectiveBrandName,
       channelLabel,
       isComment: input.isComment,
       useDefaultProfile,
       customProfileDocs,
       allowedActions: policy.allowedActions.filter((a) => a.enabled).map((a) => a.label),
       forbiddenRules: policy.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-      customPersonaNote: [
-        template ? `Đang chạy theo Quy trình: "${template.name}".` : '',
-        policy.customPersonaNote,
-        nodeCfg?.extraInstruction || '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      customPersonaNote: customPersonaMerged,
       hasPriorTurns: Boolean(memCtx?.hasPriorTurns),
       slots: memCtx?.slots || { customerName },
       rollingSummary: memCtx?.rollingSummary || '',
@@ -599,6 +629,9 @@ export async function runAgenticWorkflow(input: {
       handoffLines,
       sopContext,
       permittedDocCount: permittedDocs.length,
+      pronouns: activePronouns,
+      timeGapLabel: activeSemantics.timeGapLabel,
+      semanticsHints: activeSemantics.hints,
     });
 
     // Smart Context Tool Filtering (prevents double-replies & slashes token usage by ~55-65%)
@@ -996,8 +1029,55 @@ export async function runAgenticWorkflow(input: {
     break;
   }
 
-  if (!finalReply) {
-    finalReply = `Chào bạn, đội ngũ CSKH của ${input.user.businessName} đã tiếp nhận thông tin và sẽ phản hồi chi tiết ngay ạ.`;
+  // Output Quality Guard: catch "(No message)", "(No further reply)", model identity leaks & role reversals
+  const badMeta = isDegenerateOrMetaReply(finalReply);
+  const badLeak = detectIdentityLeak(finalReply);
+  const badRole = hasRoleReversal(finalReply, activePronouns);
+
+  if (badMeta || badLeak || badRole) {
+    if (escalatedToHuman || trace.length > 1) {
+      finalReply = buildSafeHandoffReply({
+        brandName: effectiveBrandName,
+        pronouns: activePronouns,
+        escalatedToHuman,
+        targetAgentTitle: trace.length > 1 ? finalAgentTitle : undefined,
+      });
+    } else {
+      const repair = await callDeepSIM1({
+        messages: [
+          {
+            role: 'system',
+            content:
+              `Bạn là nhân sự hỗ trợ khách hàng của "${effectiveBrandName}" (KHÔNG phải khách hàng). ` +
+              `BẮT BUỘC gọi khách là "${activePronouns.customerTitle}", tự xưng là "${activePronouns.selfTitle}". ` +
+              `Trả lời tự nhiên bằng tiếng Việt 1–3 câu. Tuyệt đối KHÔNG nhắc tên mô hình kỹ thuật, KHÔNG trả "(No message)". ` +
+              (activeSemantics?.isUrgentPing
+                ? `Khách đang gọi/giục vì chờ trả lời — hãy xin lỗi ngắn vì để ${activePronouns.customerTitle} đợi rồi hỗ trợ tiếp ngay.`
+                : ''),
+          },
+          { role: 'user', content: safeIncomingText },
+        ],
+        reasoningMode: 'instruct',
+        maxTokens: 2048,
+        timeoutMs: 22_000,
+      });
+      if (
+        repair.ok &&
+        repair.content &&
+        !isDegenerateOrMetaReply(repair.content) &&
+        !detectIdentityLeak(repair.content) &&
+        !hasRoleReversal(repair.content, activePronouns)
+      ) {
+        finalReply = repair.content;
+        totalTokens += repair.totalTokens;
+      } else {
+        finalReply = buildNaturalFallbackReply({
+          brandName: effectiveBrandName,
+          pronouns: activePronouns,
+          isUrgentPing: activeSemantics?.isUrgentPing,
+        });
+      }
+    }
   }
 
   if (input.sensitiveMediaWarning) {

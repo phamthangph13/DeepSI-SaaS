@@ -107,6 +107,8 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection('conversation_messages').createIndex({ threadId: 1, seq: 1 }, { unique: true }),
     db.collection('conversation_messages').createIndex({ threadId: 1, compacted: 1, seq: 1 }),
     db.collection('conversation_messages').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection('inbound_turn_buckets').createIndex({ key: 1 }, { unique: true }),
+    db.collection('inbound_turn_buckets').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db.collection('social_automation_events').createIndex({ userId: 1, createdAt: -1 }),
     db.collection('agent_policies').createIndex({ userId: 1, agentId: 1 }, { unique: true }),
     db.collection('agent_scheduled_tasks').createIndex({ userId: 1, agentId: 1 }),
