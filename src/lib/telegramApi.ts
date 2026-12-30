@@ -40,6 +40,7 @@ export async function callTelegramApi<T = unknown>(
   const res = await fetch(`${TG_BASE}/bot${encodeURIComponent(botToken)}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(8_000),
     body: JSON.stringify(payload ?? {}),
   });
   const json = await res.json().catch(() => ({}));
@@ -121,7 +122,8 @@ export async function fetchTelegramFileBinary(botToken: string, fileId: string):
   });
   if (!info.ok || !info.result?.file_path) return { ok: false };
   const fileRes = await fetch(
-    `${TG_BASE}/file/bot${encodeURIComponent(botToken)}/${info.result.file_path}`
+    `${TG_BASE}/file/bot${encodeURIComponent(botToken)}/${info.result.file_path}`,
+    { signal: AbortSignal.timeout(8_000) }
   );
   if (!fileRes.ok) return { ok: false };
   const buffer = await fileRes.arrayBuffer();

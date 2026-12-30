@@ -52,7 +52,7 @@ export async function refreshTikTokAccessToken(input: {
   url.searchParams.set('refresh_token', input.refreshToken);
   url.searchParams.set('grant_type', 'refresh_token');
 
-  const res = await fetch(url.toString());
+  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(8_000) });
   const json = await res.json().catch(() => ({}));
   const data = json?.data;
   if (!res.ok || typeof data?.access_token !== 'string') return null;
@@ -128,6 +128,7 @@ export async function callTikTokShopApi<T = Record<string, unknown>>(input: {
 
     const res = await fetch(url.toString(), {
       method: input.method,
+      signal: AbortSignal.timeout(8_000),
       headers: {
         'Content-Type': 'application/json',
         'x-tts-access-token': token,

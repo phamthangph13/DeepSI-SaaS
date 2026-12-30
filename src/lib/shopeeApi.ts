@@ -40,6 +40,7 @@ export async function refreshShopeeAccessToken(input: {
 
   const res = await fetch(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(8_000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       refresh_token: input.refreshToken,
@@ -116,6 +117,7 @@ export async function callShopeeOpenApi<T = Record<string, unknown>>(input: {
 
     const res = await fetch(url.toString(), {
       method: input.method,
+      signal: AbortSignal.timeout(8_000),
       headers: { 'Content-Type': 'application/json' },
       ...(input.method === 'POST' ? { body: JSON.stringify(input.body ?? {}) } : {}),
     });

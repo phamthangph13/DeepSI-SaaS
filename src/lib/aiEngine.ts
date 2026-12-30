@@ -73,6 +73,9 @@ export function sanitizeModelOutput(raw: string): string {
   return text;
 }
 
+// Negative-cache flag when the API key does not allow deepsi-v1 (/v1/ocr)
+let ocrForbiddenUntilMs = 0;
+
 /**
  * Direct caller for DeepSI-M1 (OpenAI Chat Completions + Function Calling).
  * Always enforces max_tokens >= 2048 because DeepSI-M1 uses internal reasoning tokens.
@@ -102,6 +105,13 @@ export async function callDeepSIM1(input: {
 
   const modeTemp = input.reasoningMode === 'thinking' ? 0.5 : input.reasoningMode === 'instruct' ? 0.2 : 0.35;
   const modeMaxTokens = input.reasoningMode === 'thinking' ? 4096 : 2048;
+  const hasImagePart = input.messages.some(
+    (m) =>
+      Array.isArray(m.content) &&
+      m.content.some((p) => p.type === 'image_url' || p.type === 'video_url')
+  );
+  // Fast-fail multimodal calls so Vercel 60s limit never kills the Lambda silently
+  const effectiveTimeoutMs = input.timeoutMs ?? (hasImagePart ? 14_000 : 28_000);
 
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -110,7 +120,7 @@ export async function callDeepSIM1(input: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      signal: AbortSignal.timeout(input.timeoutMs ?? 38_000),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
       body: JSON.stringify({
         model,
         temperature: input.temperature ?? modeTemp,
@@ -188,6 +198,14 @@ export async function callDeepSIM1(input: {
 export async function extractTextViaDeepSIOcr(input: {
   dataUrl: string;
 }): Promise<{ ok: boolean; text: string; tokensUsed: number; error?: string }> {
+  if (Date.now() < ocrForbiddenUntilMs) {
+    return {
+      ok: false,
+      text: '',
+      tokensUsed: 0,
+      error: 'OCR deepsi-v1 tạm bỏ qua (API key chưa được cấp quyền).',
+    };
+  }
   const { baseUrl, apiKey, ocrModel } = getDeepSIConfig();
   if (!apiKey) {
     return { ok: false, text: '', tokensUsed: 0, error: 'Thiếu DEEPSI_API_KEY cho OCR.' };
@@ -199,12 +217,16 @@ export async function extractTextViaDeepSIOcr(input: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
+      signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
         model: ocrModel,
         input: [{ type: 'image_url', url: input.dataUrl }],
       }),
     });
     const json = await res.json().catch(() => ({}));
+    if (res.status === 403 || json?.error?.code === 'key_model_not_allowed') {
+      ocrForbiddenUntilMs = Date.now() + 10 * 60 * 1000;
+    }
     if (!res.ok) {
       return {
         ok: false,
@@ -305,6 +327,7 @@ async function callGemini(systemPrompt: string, userPrompt: string): Promise<str
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -328,6 +351,7 @@ async function callOpenAI(systemPrompt: string, userPrompt: string): Promise<str
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
+    signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({
       model,
       temperature: 0.4,

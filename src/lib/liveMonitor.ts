@@ -198,8 +198,25 @@ export async function listUserLiveRuns(
   limit = 25
 ): Promise<Array<Omit<AgentLiveRunDoc, 'expiresAt'>>> {
   const db = await getDb();
-  const docs = await db
-    .collection<AgentLiveRunDoc>('agent_live_runs')
+  const col = db.collection<AgentLiveRunDoc>('agent_live_runs');
+  const staleCutoffIso = new Date(Date.now() - 65 * 1000).toISOString();
+
+  // Lazily expire zombie runs interrupted by serverless 60s timeout
+  await col
+    .updateMany(
+      { userId, status: 'running', updatedAt: { $lt: staleCutoffIso } },
+      {
+        $set: {
+          status: 'failed',
+          stage: 'failed',
+          activeToolKey: undefined,
+          activityText: 'Quá thời gian xử lý (> 65s) — đã tự động giải phóng.',
+        },
+      }
+    )
+    .catch(() => undefined);
+
+  const docs = await col
     .find({ userId })
     .sort({ updatedAt: -1 })
     .limit(limit)

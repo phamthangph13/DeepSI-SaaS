@@ -53,6 +53,7 @@ export async function refreshZaloOaAccessToken(input: {
 
   const res = await fetch('https://oauth.zaloapp.com/v4/oa/access_token', {
     method: 'POST',
+    signal: AbortSignal.timeout(8_000),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       secret_key: appSecret,
@@ -99,6 +100,7 @@ export async function callZaloOaApi<T = Record<string, unknown>>(input: {
   const exec = async (token: string) => {
     const res = await fetch(input.url, {
       method: input.method,
+      signal: AbortSignal.timeout(8_000),
       headers: {
         access_token: token,
         ...(input.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),

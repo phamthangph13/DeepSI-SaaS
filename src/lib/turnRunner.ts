@@ -96,145 +96,156 @@ export async function runCoalescedCustomerTurn(input: {
     return { kind: 'buffered' };
   }
 
-  // Resolve active memory & client's custom pronoun rules (strictly follows client config!)
-  const memCtx = await loadConversationContext({
-    userId: input.user.id,
-    connectionId: input.connection.id,
-    channelFamily: input.channelFamily,
-    customerId: input.senderId,
-    customerName: snapshot.customerName || input.customerName,
-    memoryBudgetOverride: input.template.memoryBudgetTokens,
-  });
+  let released = false;
+  const releaseOnce = async () => {
+    if (released) return;
+    released = true;
+    await completeTurnBucket(enq.key, enq.ownerId).catch(() => undefined);
+  };
 
-  if (memCtx.isPausedByHuman && !input.dryRun) {
-    await completeTurnBucket(enq.key, enq.ownerId);
-    return { kind: 'paused_by_human' };
-  }
+  try {
+    // Resolve active memory & client's custom pronoun rules (strictly follows client config!)
+    const memCtx = await loadConversationContext({
+      userId: input.user.id,
+      connectionId: input.connection.id,
+      channelFamily: input.channelFamily,
+      customerId: input.senderId,
+      customerName: snapshot.customerName || input.customerName,
+      memoryBudgetOverride: input.template.memoryBudgetTokens,
+    });
 
-  const roles = await listAgentRoles();
-  const primaryAgentId =
-    memCtx.activeAgentId ||
-    input.template.nodes.find((n) => n.kind === 'agent')?.refId ||
-    'AG-01';
-  const primaryRole = roles.find((r) => r.id === primaryAgentId) || roles[0];
-  const policy = primaryRole ? await getAgentPolicy(input.user.id, primaryRole) : null;
-  const customDocs = policy
-    ? resolveEffectiveDocs({
-        allDocs: input.user.knowledgeDocs,
-        connectionId: input.connection.id,
-        templateDocScopeMode: input.template.docScopeMode,
-        templateAllowedDocIds: input.template.allowedDocIds,
-        agentPolicy: policy,
-      }).customProfileDocs
-    : [];
-  const pronouns = extractPronounPair(customDocs, policy?.customPersonaNote);
-
-  // 0-Token Fast-Path for pure ack/closing/emoji messages
-  const lastAssistantMsg = [...memCtx.recentMessages]
-    .reverse()
-    .find((m) => m.role === 'assistant');
-  const micro = classifyMicroTurn({
-    text: snapshot.rawTexts.length === 1 ? snapshot.rawTexts[0] : snapshot.combinedText,
-    hasAttachments: snapshot.attachments.length > 0,
-    hasPriorTurns: memCtx.hasPriorTurns,
-    lastAgentReplyText: lastAssistantMsg?.content,
-    lastAgentReplyAtIso: memCtx.lastAgentReplyAt,
-    pronouns,
-  });
-
-  if (micro.kind === 'silent') {
-    await completeTurnBucket(enq.key, enq.ownerId);
-    return { kind: 'silent' };
-  }
-
-  if (micro.kind === 'quick_reply') {
-    if (!input.dryRun) {
-      await recordTurnAndCheckCompact({
-        userId: input.user.id,
-        connectionId: input.connection.id,
-        channelFamily: input.channelFamily,
-        customerId: input.senderId,
-        customerName: memCtx.slots.customerName || snapshot.customerName || input.customerName,
-        userText: snapshot.combinedText,
-        assistantText: micro.replyText,
-        agentId: primaryAgentId,
-        retentionDays: input.connection.dataPolicy?.retentionDays || 90,
-        memoryBudgetTokens: input.template.memoryBudgetTokens,
-      }).catch(() => undefined);
+    if (memCtx.isPausedByHuman && !input.dryRun) {
+      await releaseOnce();
+      return { kind: 'paused_by_human' };
     }
-    await completeTurnBucket(enq.key, enq.ownerId);
+
+    const roles = await listAgentRoles();
+    const primaryAgentId =
+      memCtx.activeAgentId ||
+      input.template.nodes.find((n) => n.kind === 'agent')?.refId ||
+      'AG-01';
+    const primaryRole = roles.find((r) => r.id === primaryAgentId) || roles[0];
+    const policy = primaryRole ? await getAgentPolicy(input.user.id, primaryRole) : null;
+    const customDocs = policy
+      ? resolveEffectiveDocs({
+          allDocs: input.user.knowledgeDocs,
+          connectionId: input.connection.id,
+          templateDocScopeMode: input.template.docScopeMode,
+          templateAllowedDocIds: input.template.allowedDocIds,
+          agentPolicy: policy,
+        }).customProfileDocs
+      : [];
+    const pronouns = extractPronounPair(customDocs, policy?.customPersonaNote);
+
+    // 0-Token Fast-Path for pure ack/closing/emoji messages
+    const lastAssistantMsg = [...memCtx.recentMessages]
+      .reverse()
+      .find((m) => m.role === 'assistant');
+    const micro = classifyMicroTurn({
+      text: snapshot.rawTexts.length === 1 ? snapshot.rawTexts[0] : snapshot.combinedText,
+      hasAttachments: snapshot.attachments.length > 0,
+      hasPriorTurns: memCtx.hasPriorTurns,
+      lastAgentReplyText: lastAssistantMsg?.content,
+      lastAgentReplyAtIso: memCtx.lastAgentReplyAt,
+      pronouns,
+    });
+
+    if (micro.kind === 'silent') {
+      await releaseOnce();
+      return { kind: 'silent' };
+    }
+
+    if (micro.kind === 'quick_reply') {
+      if (!input.dryRun) {
+        await recordTurnAndCheckCompact({
+          userId: input.user.id,
+          connectionId: input.connection.id,
+          channelFamily: input.channelFamily,
+          customerId: input.senderId,
+          customerName: memCtx.slots.customerName || snapshot.customerName || input.customerName,
+          userText: snapshot.combinedText,
+          assistantText: micro.replyText,
+          agentId: primaryAgentId,
+          retentionDays: input.connection.dataPolicy?.retentionDays || 90,
+          memoryBudgetTokens: input.template.memoryBudgetTokens,
+        }).catch(() => undefined);
+      }
+      await releaseOnce();
+      return {
+        kind: 'reply',
+        combinedText: snapshot.combinedText,
+        replyText: micro.replyText,
+        bubbles: [micro.replyText],
+        provider: 'micro-turn',
+        agentId: primaryAgentId,
+        agentTitle: primaryRole?.title || primaryAgentId,
+        itemCount: snapshot.itemCount,
+      };
+    }
+
+    // Re-ping typing before heavy LLM + media call
+    if (input.onTypingStart) {
+      await input.onTypingStart().catch(() => undefined);
+    }
+
+    const mediaResult =
+      snapshot.attachments.length > 0
+        ? await ingestIncomingAttachments(snapshot.attachments, { maxAttachments: 4 })
+        : null;
+
+    const fullIncoming = [
+      snapshot.combinedText ||
+        (snapshot.attachments.length > 0
+          ? `[Khách gửi ${snapshot.attachments.map((a) => a.name || a.kind).join(', ')}]`
+          : ''),
+      mediaResult?.summaryText || '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const orch = await runAgenticWorkflow({
+      user: input.user,
+      connection: input.connection,
+      incomingText: fullIncoming,
+      isComment: false,
+      targetRecipientId: input.senderId,
+      customerName: snapshot.customerName || input.customerName,
+      templateOverride: input.template,
+      dryRun: Boolean(input.dryRun),
+      webhookAutoDeliversReply: true,
+      autoCompact: true,
+      mediaParts: mediaResult?.activeTurnParts,
+      mediaCount: mediaResult?.mediaCount,
+      mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
+      sensitiveMediaWarning: mediaResult?.sensitiveWarning,
+    });
+
+    if (orch.skippedByHumanPause) {
+      await releaseOnce();
+      return { kind: 'paused_by_human' };
+    }
+
+    // Barge-in Check: if customer sent a correction while AI was thinking, abort sending stale reply!
+    const bargedIn = await checkBargeInBeforeSend(enq.key, snapshot.version);
+    if (bargedIn) {
+      return { kind: 'barge_in_cancelled', combinedText: fullIncoming };
+    }
+
+    await releaseOnce();
+    const bubbles = splitReplyIntoBubbles(orch.replyText, input.maxBubbles ?? 2);
+
     return {
       kind: 'reply',
-      combinedText: snapshot.combinedText,
-      replyText: micro.replyText,
-      bubbles: [micro.replyText],
-      provider: 'micro-turn',
-      agentId: primaryAgentId,
-      agentTitle: primaryRole?.title || primaryAgentId,
+      combinedText: fullIncoming,
+      replyText: orch.replyText,
+      bubbles,
+      provider: orch.provider,
+      agentId: orch.finalAgentId,
+      agentTitle: orch.finalAgentTitle,
+      effectiveApprovalMode: orch.effectiveApprovalMode,
       itemCount: snapshot.itemCount,
     };
+  } finally {
+    await releaseOnce();
   }
-
-  // Re-ping typing before heavy LLM + media call
-  if (input.onTypingStart) {
-    await input.onTypingStart().catch(() => undefined);
-  }
-
-  const mediaResult =
-    snapshot.attachments.length > 0
-      ? await ingestIncomingAttachments(snapshot.attachments, { maxAttachments: 4 })
-      : null;
-
-  const fullIncoming = [
-    snapshot.combinedText ||
-      (snapshot.attachments.length > 0
-        ? `[Khách gửi ${snapshot.attachments.map((a) => a.name || a.kind).join(', ')}]`
-        : ''),
-    mediaResult?.summaryText || '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  const orch = await runAgenticWorkflow({
-    user: input.user,
-    connection: input.connection,
-    incomingText: fullIncoming,
-    isComment: false,
-    targetRecipientId: input.senderId,
-    customerName: snapshot.customerName || input.customerName,
-    templateOverride: input.template,
-    dryRun: Boolean(input.dryRun),
-    webhookAutoDeliversReply: true,
-    autoCompact: true,
-    mediaParts: mediaResult?.activeTurnParts,
-    mediaCount: mediaResult?.mediaCount,
-    mediaTokensEstimate: mediaResult?.mediaTokensEstimate,
-    sensitiveMediaWarning: mediaResult?.sensitiveWarning,
-  });
-
-  if (orch.skippedByHumanPause) {
-    await completeTurnBucket(enq.key, enq.ownerId);
-    return { kind: 'paused_by_human' };
-  }
-
-  // Barge-in Check: if customer sent a correction while AI was thinking, abort sending stale reply!
-  const bargedIn = await checkBargeInBeforeSend(enq.key, snapshot.version);
-  if (bargedIn) {
-    return { kind: 'barge_in_cancelled', combinedText: fullIncoming };
-  }
-
-  await completeTurnBucket(enq.key, enq.ownerId);
-  const bubbles = splitReplyIntoBubbles(orch.replyText, input.maxBubbles ?? 2);
-
-  return {
-    kind: 'reply',
-    combinedText: fullIncoming,
-    replyText: orch.replyText,
-    bubbles,
-    provider: orch.provider,
-    agentId: orch.finalAgentId,
-    agentTitle: orch.finalAgentTitle,
-    effectiveApprovalMode: orch.effectiveApprovalMode,
-    itemCount: snapshot.itemCount,
-  };
 }

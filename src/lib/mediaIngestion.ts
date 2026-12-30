@@ -124,7 +124,7 @@ async function safeDownloadBinary(att: NormalizedAttachment): Promise<{
     const res = await fetch(att.url, {
       method: 'GET',
       headers: att.authHeader ? { Authorization: att.authHeader } : undefined,
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(6_000),
     });
     if (!res.ok) return { ok: false, mimeType: fallbackMime };
     const declaredLen = Number(res.headers.get('content-length') || 0);
@@ -242,7 +242,7 @@ export async function ingestIncomingAttachments(
           ],
           reasoningMode: 'instruct',
           maxTokens: 2048,
-          timeoutMs: 25_000,
+          timeoutMs: 12_000,
         });
         if (descRes.ok && descRes.content) {
           extractedNote = redactSensitiveSecrets(descRes.content).slice(0, 600);

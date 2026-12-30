@@ -669,7 +669,8 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
         );
         if (dlRes.ok) {
           const ab = await dlRes.arrayBuffer();
-          if (ab.byteLength <= 10 * 1024 * 1024) {
+          if (ab.byteLength <= 4 * 1024 * 1024) {
+            // Never trigger nested LLM Vision inside toolExecutor (prevents hitting Vercel 60s limit)
             const mediaRes = await ingestIncomingAttachments(
               [
                 {
@@ -680,11 +681,13 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
                   sourcePlatform: 'Google Drive',
                 },
               ],
-              { maxAttachments: 1, summarizeImagesForMemory: true }
+              { maxAttachments: 1, summarizeImagesForMemory: false }
             );
             if (mediaRes.summaryText) {
               excerpt = `\n=== NỘI DUNG TRÍCH XUẤT "${first.name}" ===\n${mediaRes.summaryText.slice(0, 6_000)}`;
             }
+          } else {
+            excerpt = `\n(Tệp "${first.name}" dung lượng > 4MB — gửi link để khách/nhân viên mở trực tiếp)`;
           }
         }
       }
@@ -1048,6 +1051,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       const msg = String(args.message || '');
       const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ message: msg, access_token: pageAccessToken }),
       });
@@ -1060,6 +1064,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       if (!cid) return 'Thiếu commentId để ẩn bình luận spam.';
       const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(cid)}`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ is_hidden: 'true', access_token: pageAccessToken }),
       });
@@ -1072,6 +1077,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       if (!cid || !text) return 'Thiếu commentId hoặc nội dung trả lời bình luận.';
       const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(cid)}/comments`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ message: text, access_token: pageAccessToken }),
       });
@@ -1084,6 +1090,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       if (!cid || !text) return 'Thiếu commentId hoặc nội dung tin nhắn riêng.';
       const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipient: { comment_id: cid },
@@ -1108,6 +1115,7 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
           : { text: String(args.message || '') };
       const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipient: { id: recipientId },
@@ -1145,7 +1153,8 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
     if (toolKey === 'ig_get_recent_media') {
       const limit = Math.max(1, Math.min(12, Number(args.limit) || 5));
       const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media?fields=id,caption,media_type,permalink,timestamp&limit=${limit}&access_token=${encodeURIComponent(igToken)}`
+        `https://${tokens.apiHost === 'graph.instagram.com' ? 'graph.instagram.com' : 'graph.facebook.com'}/v21.0/${encodeURIComponent(igUserId)}/media?fields=id,caption,media_type,permalink,timestamp&limit=${limit}&access_token=${encodeURIComponent(igToken)}`,
+        { signal: AbortSignal.timeout(8_000) }
       );
       const j = await res.json().catch(() => ({}));
       return res.ok ? JSON.stringify(j.data || []).slice(0, 1400) : `Instagram API lỗi (HTTP ${res.status}).`;
@@ -1155,8 +1164,10 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       const imageUrl = String(args.imageUrl || '').trim();
       const caption = String(args.caption || '');
       if (!imageUrl) return 'Thiếu imageUrl để đăng lên Instagram.';
-      const createRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media`, {
+      const igHost = tokens.apiHost === 'graph.instagram.com' ? 'graph.instagram.com' : 'graph.facebook.com';
+      const createRes = await fetch(`https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/media`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ image_url: imageUrl, caption, access_token: igToken }),
       });
@@ -1164,8 +1175,9 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       if (!createRes.ok || !createJson.id) {
         return `Instagram từ chối tạo container ảnh: ${createJson?.error?.message || createRes.status}`;
       }
-      const pubRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media_publish`, {
+      const pubRes = await fetch(`https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/media_publish`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ creation_id: String(createJson.id), access_token: igToken }),
       });
@@ -1179,16 +1191,19 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       const cid = input.targetCommentId || '';
       const msg = String(args.message || '');
       if (!cid || !msg) return 'Thiếu commentId Instagram để thực thi.';
+      const igHost = tokens.apiHost === 'graph.instagram.com' ? 'graph.instagram.com' : 'graph.facebook.com';
       if (toolKey === 'ig_reply_comment') {
-        const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(cid)}/replies`, {
+        const res = await fetch(`https://${igHost}/v21.0/${encodeURIComponent(cid)}/replies`, {
           method: 'POST',
+          signal: AbortSignal.timeout(8_000),
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ message: msg, access_token: igToken }),
         });
         return res.ok ? `Đã trả lời bình luận Instagram ${cid}.` : `Instagram từ chối trả lời bình luận (HTTP ${res.status}).`;
       }
-      const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/messages`, {
+      const res = await fetch(`https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/messages`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipient: { comment_id: cid },
@@ -1202,8 +1217,10 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
     if (toolKey === 'ig_reply_dm') {
       const rid = input.targetRecipientId || '';
       if (!rid) return 'Phản hồi Instagram DM sẽ được gửi trực tiếp qua luồng hội thoại hiện tại.';
-      const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/messages`, {
+      const igHost = tokens.apiHost === 'graph.instagram.com' ? 'graph.instagram.com' : 'graph.facebook.com';
+      const res = await fetch(`https://${igHost}/v21.0/${encodeURIComponent(igUserId)}/messages`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipient: { id: rid },

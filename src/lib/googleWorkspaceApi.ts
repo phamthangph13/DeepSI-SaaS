@@ -13,6 +13,7 @@ export async function refreshGoogleAccessToken(input: {
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    signal: AbortSignal.timeout(8_000),
     body: new URLSearchParams({
       client_id: clientId,
       client_secret: clientSecret,
@@ -52,7 +53,11 @@ export async function fetchWithGoogleAutoRefresh(
   const accessToken = typeof tokens.accessToken === 'string' ? tokens.accessToken : '';
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${accessToken}`);
-  let res = await fetch(url, { ...init, headers });
+  let res = await fetch(url, {
+    ...init,
+    headers,
+    signal: init.signal ?? AbortSignal.timeout(8_000),
+  });
 
   if (res.status === 401 && typeof tokens.refreshToken === 'string' && tokens.refreshToken) {
     const newAccess = await refreshGoogleAccessToken({
@@ -62,7 +67,11 @@ export async function fetchWithGoogleAutoRefresh(
     });
     if (newAccess) {
       headers.set('Authorization', `Bearer ${newAccess}`);
-      res = await fetch(url, { ...init, headers });
+      res = await fetch(url, {
+        ...init,
+        headers,
+        signal: init.signal ?? AbortSignal.timeout(8_000),
+      });
     }
   }
   return res;
