@@ -80,8 +80,8 @@ export async function GET() {
       activityText:
         activeRun?.activityText ||
         (isOnline
-          ? 'Đang trực ca theo Template — sẵn sàng tiếp khách'
-          : 'Đang nghỉ ca (không có trong Template đang chạy)'),
+          ? 'Đang trực ca theo Quy trình — sẵn sàng tiếp khách'
+          : 'Đang nghỉ ca (không có trong Quy trình đang chạy)'),
       handledToday,
       activeRunId: activeRun?.id || null,
     };

@@ -431,7 +431,7 @@ export function WorkflowPlatformNodeInspector({
           <div className="space-y-3">
             <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-2.5 text-[11px] text-[#0369A1]">
               Chỉ định đích danh các file <strong>Google Sheets</strong> mà nhân sự AI trong
-              Template này được phép <strong>Chỉ đọc</strong> hoặc <strong>Đọc &amp; Ghi</strong>.
+              Quy trình này được phép <strong>Chỉ đọc</strong> hoặc <strong>Đọc &amp; Ghi</strong>.
               File đặt <em>Chỉ đọc</em> sẽ chặn cứng mọi thao tác ghi đơn!
             </div>
 
@@ -945,7 +945,7 @@ export function WorkflowPlatformNodeInspector({
           <div className="space-y-3.5">
             <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-2.5 text-[11px] text-[#0369A1]">
               Chọn đúng <strong>Group / Chat Telegram</strong> nhận báo đơn, cảnh báo khiếu nại và{' '}
-              <strong>Thẻ Duyệt 1-chạm</strong> từ Template này.
+              <strong>Thẻ Duyệt 1-chạm</strong> từ Quy trình này.
             </div>
 
             <label className="flex items-start gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs cursor-pointer">
@@ -1079,7 +1079,7 @@ export function WorkflowPlatformNodeInspector({
         {tab === 'channel' && (
           <div className="space-y-3">
             <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-2.5 text-[11px] text-[#0369A1]">
-              Ghi đè quyền thao tác cho tài sản này <strong>riêng trong Template đang mở</strong>.
+              Ghi đè quyền thao tác cho tài sản này <strong>riêng trong Quy trình đang mở</strong>.
             </div>
 
             {isSocial && (
@@ -1204,7 +1204,7 @@ export function WorkflowPlatformNodeInspector({
                     : 'border-[#CBD5E1] bg-white text-[#475569]'
                 }`}
               >
-                Theo phạm vi Template
+                Theo phạm vi Quy trình
               </button>
               <button
                 type="button"
@@ -1276,7 +1276,7 @@ export function WorkflowPlatformNodeInspector({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white px-3.5 py-1.5 text-xs font-bold cursor-pointer"
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Đang lưu...' : 'Lưu template ngay'}
+            {saving ? 'Đang lưu...' : 'Lưu quy trình ngay'}
           </button>
         </div>
       )}

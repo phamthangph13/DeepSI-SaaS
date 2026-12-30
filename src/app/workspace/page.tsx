@@ -56,12 +56,12 @@ export default function WorkspaceOverviewPage() {
     },
     {
       done: templates.length >= 1,
-      label: 'Bước 3: Tạo & lưu Template sơ đồ Phối hợp Nhân sự AI',
+      label: 'Bước 3: Thiết kế & lưu Quy trình phối hợp Nhân sự AI',
       href: '/workspace/phoi-hop',
     },
     {
       done: runningTemplatesCount >= 1,
-      label: 'Bước 4: Chọn & kích hoạt chạy Template 24/7',
+      label: 'Bước 4: Chọn & kích hoạt Quy trình 24/7',
       href: '/workspace/van-hanh',
     },
   ];
@@ -120,7 +120,7 @@ export default function WorkspaceOverviewPage() {
           className="rounded-xl border border-[#CBD5E1] hover:border-[#0284C7] bg-white p-5 transition-colors block"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
-            <span>Template đang chạy</span>
+            <span>Quy trình đang chạy</span>
             <Play className="h-4 w-4 text-[#059669]" />
           </div>
           <p className="mt-2 font-serif text-3xl font-semibold text-[#0F172A]">

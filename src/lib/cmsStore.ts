@@ -979,7 +979,7 @@ export async function createUserWorkflowTemplate(input: {
   const doc: AgentWorkflowTemplate = {
     id: `TPL-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
     userId: input.userId,
-    name: input.name.trim() || 'Template sơ đồ mới',
+    name: input.name.trim() || 'Quy trình phối hợp mới',
     description: input.description?.trim() || '',
     nodes: (input.nodes ?? []).slice(0, 60),
     edges: (input.edges ?? []).slice(0, 120),

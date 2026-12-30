@@ -105,7 +105,7 @@ export function TemplateScopeModal({
             <SlidersHorizontal className="h-4 w-4 text-[#0284C7] shrink-0" />
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-wider text-[#0369A1]">
-                Phạm vi áp dụng của Template
+                Phạm vi áp dụng của Quy trình
               </p>
               <h3 className="font-serif text-lg font-semibold text-[#0F172A] truncate">
                 {templateName}
@@ -133,7 +133,7 @@ export function TemplateScopeModal({
                   {activeConnections.length})
                 </h4>
                 <p className="text-[11px] text-[#64748B]">
-                  Template này sẽ chỉ chạy trên đúng những trang/tài khoản bạn tích chọn bên dưới.
+                  Quy trình này sẽ chỉ chạy trên đúng những trang/tài khoản bạn tích chọn bên dưới.
                 </p>
               </div>
               {activeConnections.length > 0 && (
@@ -235,11 +235,11 @@ export function TemplateScopeModal({
             <div className="flex items-center gap-1.5">
               <Database className="h-3.5 w-3.5 text-[#0284C7]" />
               <h4 className="text-xs font-bold text-[#0F172A]">
-                2. Bộ tài liệu SOP riêng cho Template này
+                2. Bộ tài liệu SOP riêng cho Quy trình này
               </h4>
             </div>
             <p className="text-[11px] text-[#64748B]">
-              Tách biệt dữ liệu giữa các thương hiệu/nhánh (VD: Template bán lẻ chỉ đọc Bảng giá lẻ,
+              Tách biệt dữ liệu giữa các thương hiệu/nhánh (VD: Quy trình bán lẻ chỉ đọc Bảng giá lẻ,
               tuyệt đối không đọc Bảng giá sỉ).
             </p>
 
@@ -316,7 +316,7 @@ export function TemplateScopeModal({
             <div className="flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[#0284C7]" />
               <h4 className="text-xs font-bold text-[#0F172A]">
-                3. Khung giờ áp dụng của Template (Giờ Việt Nam)
+                3. Khung giờ áp dụng của Quy trình (Giờ Việt Nam)
               </h4>
             </div>
             <select
@@ -334,7 +334,7 @@ export function TemplateScopeModal({
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-[#64748B]">
-            Rào chắn cấm cứng của từng Nhân sự AI vẫn luôn được bảo vệ khi chạy Template.
+            Rào chắn cấm cứng của từng Nhân sự AI vẫn luôn được bảo vệ khi chạy Quy trình.
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <button

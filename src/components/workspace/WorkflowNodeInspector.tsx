@@ -76,7 +76,7 @@ function ModeToggle({
             : 'text-[#64748B] hover:text-[#0F172A]'
         }`}
       >
-        Ghi đè riêng Template
+        Ghi đè riêng Quy trình
       </button>
     </div>
   );
@@ -627,7 +627,7 @@ export function WorkflowNodeInspector({
                       <p>• Giọng điệu gốc: &ldquo;{globalPolicy.customPersonaNote}&rdquo;</p>
                     )}
                     <p className="text-[10px] pt-1 text-[#047857]">
-                      Muốn đổi riêng cho Template này, bấm tab <strong>Ghi đè riêng Template</strong> ở trên.
+                      Muốn đổi riêng cho Quy trình này, bấm tab <strong>Ghi đè riêng Quy trình</strong> ở trên.
                     </p>
                   </div>
                 ) : (
@@ -737,13 +737,13 @@ export function WorkflowNodeInspector({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                    Ghi chú bổ sung nhanh riêng cho Template này
+                    Ghi chú bổ sung nhanh riêng cho Quy trình này
                   </label>
                   <textarea
                     rows={3}
                     value={cfg.extraInstruction || ''}
                     onChange={(e) => update({ extraInstruction: e.target.value })}
-                    placeholder="VD: Chỉ trong Template này, luôn mời khách để lại SĐT nhận mã giảm 5%..."
+                    placeholder="VD: Chỉ trong Quy trình này, luôn mời khách để lại SĐT nhận mã giảm 5%..."
                     className="w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-xs"
                   />
                 </div>
@@ -863,7 +863,7 @@ export function WorkflowNodeInspector({
                     Đang bật{' '}
                     <strong className="text-[#0284C7]">{effEnabledToolKeys.length}</strong> /{' '}
                     {AGENT_TOOL_REGISTRY.length} công cụ
-                    {toolsMode === 'inherit' ? ' (từ Hồ sơ gốc)' : ' (riêng Template này)'}
+                    {toolsMode === 'inherit' ? ' (từ Hồ sơ gốc)' : ' (riêng Quy trình này)'}
                   </span>
                   {toolsMode === 'custom' && (
                     <button
@@ -908,7 +908,7 @@ export function WorkflowNodeInspector({
 
                 <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-2.5 text-[11px] text-[#0369A1]">
                   Kênh <strong>đang nối dây trực tiếp</strong> vào Node này trên sơ đồ luôn được
-                  cấp quyền trong phạm vi Template (trừ khi bạn chủ động đặt <strong>✕ Cấm</strong>).
+                  cấp quyền trong phạm vi Quy trình (trừ khi bạn chủ động đặt <strong>✕ Cấm</strong>).
                 </div>
 
                 {connections.length === 0 ? (
@@ -1056,7 +1056,7 @@ export function WorkflowNodeInspector({
             }`}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Đang lưu...' : isDirty ? 'Lưu template*' : 'Lưu template'}
+            {saving ? 'Đang lưu...' : isDirty ? 'Lưu quy trình*' : 'Lưu quy trình'}
           </button>
         )}
       </div>

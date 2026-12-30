@@ -323,7 +323,7 @@ export async function POST(request: Request) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (name.length < 2) {
       return NextResponse.json(
-        { error: 'Vui lòng nhập tên template sơ đồ (ít nhất 2 ký tự).' },
+        { error: 'Vui lòng nhập tên quy trình (ít nhất 2 ký tự).' },
         { status: 400 }
       );
     }
@@ -344,7 +344,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, template }, { status: 201 });
   } catch {
-    return NextResponse.json({ error: 'Không thể tạo template sơ đồ mới.' }, { status: 400 });
+    return NextResponse.json({ error: 'Không thể tạo quy trình mới.' }, { status: 400 });
   }
 }
 
@@ -391,12 +391,12 @@ export async function PUT(request: Request) {
     });
 
     if (!updated) {
-      return NextResponse.json({ error: 'Không tìm thấy template sơ đồ.' }, { status: 404 });
+      return NextResponse.json({ error: 'Không tìm thấy quy trình.' }, { status: 404 });
     }
 
     return NextResponse.json({ ok: true, template: updated });
   } catch {
-    return NextResponse.json({ error: 'Không thể lưu template sơ đồ.' }, { status: 400 });
+    return NextResponse.json({ error: 'Không thể lưu quy trình.' }, { status: 400 });
   }
 }
 
@@ -415,7 +415,7 @@ export async function PATCH(request: Request) {
 
     if (templateIds.length === 0) {
       return NextResponse.json(
-        { error: 'Vui lòng chọn ít nhất 1 template để chạy hoặc tạm dừng.' },
+        { error: 'Vui lòng chọn ít nhất 1 quy trình để chạy hoặc tạm dừng.' },
         { status: 400 }
       );
     }
@@ -429,7 +429,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: true, templates });
   } catch {
     return NextResponse.json(
-      { error: 'Không thể cập nhật trạng thái chạy của template.' },
+      { error: 'Không thể cập nhật trạng thái chạy của quy trình.' },
       { status: 400 }
     );
   }
@@ -442,12 +442,12 @@ export async function DELETE(request: Request) {
   const url = new URL(request.url);
   const id = url.searchParams.get('id') || '';
   if (!id) {
-    return NextResponse.json({ error: 'Thiếu mã template cần xóa.' }, { status: 400 });
+    return NextResponse.json({ error: 'Thiếu mã quy trình cần xóa.' }, { status: 400 });
   }
 
   const deleted = await deleteUserWorkflowTemplate(auth.user.id, id);
   if (!deleted) {
-    return NextResponse.json({ error: 'Không tìm thấy template.' }, { status: 404 });
+    return NextResponse.json({ error: 'Không tìm thấy quy trình.' }, { status: 404 });
   }
   return NextResponse.json({ ok: true });
 }

@@ -85,7 +85,7 @@ export function AgenticWorkflowSimulator({
         <div className="space-y-3">
           <div>
             <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-              Chọn Template Workflow (Bước 3)
+              Chọn Quy trình phối hợp (Bước 3)
             </label>
             <select
               value={templateId}

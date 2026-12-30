@@ -278,7 +278,7 @@ export function AgentWorkflowCanvas({
     (tpl: AgentWorkflowTemplate, skipConfirm = false) => {
       if (!skipConfirm && isDirty) {
         const ok = window.confirm(
-          'Template hiện tại có thay đổi chưa lưu. Chuyển template sẽ mất thay đổi chưa lưu. Tiếp tục?'
+          'Quy trình hiện tại có thay đổi chưa lưu. Chuyển quy trình sẽ mất thay đổi chưa lưu. Tiếp tục?'
         );
         if (!ok) return;
       }
@@ -427,7 +427,7 @@ export function AgentWorkflowCanvas({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: activeTemplateId || undefined,
-          name: templateName.trim() || 'Template sơ đồ 24/7',
+          name: templateName.trim() || 'Quy trình phối hợp 24/7',
           description: templateDesc,
           nodes,
           edges,
@@ -454,7 +454,7 @@ export function AgentWorkflowCanvas({
         setSaveError(data.error || `Lưu thất bại (HTTP ${res.status}). Vui lòng thử lại.`);
       }
     } catch {
-      setSaveError('Lỗi mạng khi lưu template. Kiểm tra kết nối và bấm Lưu lại.');
+      setSaveError('Lỗi mạng khi lưu quy trình. Kiểm tra kết nối và bấm Lưu lại.');
     } finally {
       setSaving(false);
     }
@@ -512,7 +512,7 @@ export function AgentWorkflowCanvas({
         setNewTplName('');
         setNewTplDesc('');
         setShowCreateModal(false);
-        setNotice(`Đã tạo template mới "${created.name}"!`);
+        setNotice(`Đã tạo quy trình mới "${created.name}"!`);
         setTimeout(() => setNotice(''), 2500);
       }
     } finally {
@@ -522,7 +522,7 @@ export function AgentWorkflowCanvas({
 
   const handleDeleteActiveTemplate = async () => {
     if (!activeTemplateId) return;
-    if (!window.confirm(`Xóa template "${templateName}" khỏi danh sách?`)) return;
+    if (!window.confirm(`Xóa quy trình "${templateName}" khỏi danh sách?`)) return;
     const res = await fetch(`/api/workspace/workflows?id=${encodeURIComponent(activeTemplateId)}`, {
       method: 'DELETE',
     });
@@ -533,13 +533,13 @@ export function AgentWorkflowCanvas({
         selectTemplateIntoEditor(remaining[0], true);
       } else {
         setActiveTemplateId('');
-        setTemplateName('Template sơ đồ mới');
+        setTemplateName('Quy trình phối hợp mới');
         setTemplateDesc('');
         setNodes([]);
         setEdges([]);
         setIsDirty(false);
       }
-      setNotice('Đã xóa template.');
+      setNotice('Đã xóa quy trình.');
       setTimeout(() => setNotice(''), 2000);
     }
   };
@@ -693,13 +693,13 @@ export function AgentWorkflowCanvas({
                   if (e.key === 'Enter' || e.key === 'Escape') setEditingName(false);
                 }}
                 onBlur={() => setEditingName(false)}
-                placeholder="Đặt tên template..."
+                placeholder="Đặt tên quy trình..."
                 className="w-44 sm:w-52 rounded-md border border-[#0284C7] focus:outline-none bg-white px-2 py-1 text-xs font-semibold text-[#0F172A]"
               />
             </div>
           ) : (
             <select
-              aria-label="Chọn template sơ đồ"
+              aria-label="Chọn quy trình phối hợp"
               value={activeTemplateId}
               onChange={(e) => {
                 const found = templates.find((t) => t.id === e.target.value);
@@ -724,7 +724,7 @@ export function AgentWorkflowCanvas({
             type="button"
             onClick={() => setEditingName((v) => !v)}
             className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:border-[#0284C7] text-[#475569] hover:text-[#0284C7] cursor-pointer shrink-0"
-            title="Đổi tên template"
+            title="Đổi tên quy trình"
           >
             <Pencil className="h-3.5 w-3.5" />
           </button>
@@ -733,7 +733,7 @@ export function AgentWorkflowCanvas({
             type="button"
             onClick={() => setShowCreateModal(true)}
             className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] px-2 py-1.5 text-[11px] font-semibold text-[#0369A1] cursor-pointer whitespace-nowrap shrink-0"
-            title="Tạo template mới"
+            title="Tạo quy trình mới"
           >
             <FolderPlus className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Mới</span>
@@ -778,7 +778,7 @@ export function AgentWorkflowCanvas({
               type="button"
               onClick={handleDeleteActiveTemplate}
               className="p-1.5 rounded-md border border-[#E2E8F0] bg-white hover:text-[#DC2626] hover:border-[#FECACA] text-[#64748B] cursor-pointer shrink-0"
-              title="Xóa template đang chọn"
+              title="Xóa quy trình đang chọn"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -791,7 +791,7 @@ export function AgentWorkflowCanvas({
             type="button"
             onClick={() => setShowScopeModal(true)}
             className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] hover:bg-[#E0F2FE] text-[#0369A1] px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
-            title="Chọn Fanpage/Shop và bộ tài liệu SOP áp dụng cho Template này"
+            title="Chọn Fanpage/Shop và bộ tài liệu SOP áp dụng cho Quy trình này"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>
@@ -818,7 +818,7 @@ export function AgentWorkflowCanvas({
           <Link
             href="/workspace/van-hanh"
             className="inline-flex items-center gap-1 rounded-md border border-[#059669] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-            title="Sang Bước 4 để bật chạy template"
+            title="Sang Bước 4 để bật chạy quy trình"
           >
             <Play className="h-3 w-3" />
             <span>Chạy</span>
@@ -1448,7 +1448,7 @@ export function AgentWorkflowCanvas({
           {/* Empty State */}
           {loaded && nodes.length === 0 && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
-              <p className="text-sm font-semibold text-[#334155]">Template đang trống</p>
+              <p className="text-sm font-semibold text-[#334155]">Quy trình đang trống</p>
               <p className="text-xs text-[#64748B] mt-1">
                 Bấm thêm Kênh &amp; Nhân sự ở cột trái hoặc chọn một mẫu gợi ý phía trên.
               </p>
@@ -1582,7 +1582,7 @@ export function AgentWorkflowCanvas({
             className="absolute bottom-3 right-3 z-20 hidden sm:flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-mono text-[#475569]"
           >
             <span className="px-1.5 text-[#64748B]">
-              {templates.length} template · {nodes.length} khối · {edges.length} luồng
+              {templates.length} quy trình · {nodes.length} khối · {edges.length} luồng
             </span>
             <span className="h-3.5 w-px bg-[#E2E8F0]" />
             <button
@@ -1637,7 +1637,7 @@ export function AgentWorkflowCanvas({
           >
             <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#EFF6FF] flex items-center justify-between">
               <h3 className="font-serif text-lg font-semibold text-[#0F172A]">
-                Tạo Template sơ đồ mới
+                Tạo Quy trình phối hợp mới
               </h3>
               <button
                 type="button"
@@ -1650,7 +1650,7 @@ export function AgentWorkflowCanvas({
             <div className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                  Tên template *
+                  Tên quy trình *
                 </label>
                 <input
                   type="text"
@@ -1728,7 +1728,7 @@ export function AgentWorkflowCanvas({
 
       {showScopeModal && (
         <TemplateScopeModal
-          templateName={templateName || 'Template sơ đồ 24/7'}
+          templateName={templateName || 'Quy trình phối hợp 24/7'}
           connections={connections}
           knowledgeDocs={allKnowledgeDocs.filter((d) => d.kind !== 'agent-custom')}
           initialScope={{

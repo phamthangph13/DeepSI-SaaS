@@ -589,7 +589,7 @@ export default function AgentManagePage() {
             Quay lại 2. Đội ngũ Nhân sự AI
           </Link>
           <span className="text-[11px] font-semibold text-[#475569]">
-            Tầng 1 · <strong className="text-[#0369A1]">Hồ sơ gốc</strong> (áp dụng mặc định cho mọi Template ở Bước 3)
+            Tầng 1 · <strong className="text-[#0369A1]">Hồ sơ gốc</strong> (áp dụng mặc định cho mọi Quy trình ở Bước 3)
           </span>
         </div>
 
@@ -646,7 +646,7 @@ export default function AgentManagePage() {
         {/* Live Step 3 Template Usage Sync Strip */}
         <div className="rounded-xl border border-[#BAE6FD] bg-[#EFF6FF] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-[#0369A1]">
-            <span className="font-bold">Đang dùng trong Template (Bước 3):</span>
+            <span className="font-bold">Đang dùng trong Quy trình (Bước 3):</span>
             {usedInTemplates.length === 0 ? (
               <span className="text-[#475569]">
                 Chưa được kéo vào sơ đồ nào — cấu hình ở đây sẽ tự dùng khi bạn thêm {agent.id} vào Canvas.
@@ -775,7 +775,7 @@ export default function AgentManagePage() {
                 </option>
               </select>
               <p className="text-[11px] text-[#64748B]">
-                Áp dụng mặc định trên mọi Template (trừ khi bạn ghi đè riêng từng Node ở Bước 3).
+                Áp dụng mặc định trên mọi Quy trình (trừ khi bạn ghi đè riêng từng Node ở Bước 3).
               </p>
             </div>
 
@@ -916,7 +916,7 @@ export default function AgentManagePage() {
               </div>
               {usedInTemplates.length > 0 && (
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="text-[#475569] shrink-0">Chạy theo Template:</span>
+                  <span className="text-[#475569] shrink-0">Chạy theo Quy trình:</span>
                   <select
                     value={quickTestTemplateId}
                     onChange={(e) => setQuickTestTemplateId(e.target.value)}
@@ -928,7 +928,7 @@ export default function AgentManagePage() {
                         {t.name} ({t.id})
                       </option>
                     ))}
-                    <option value="">Không dùng Template (chỉ test Hồ sơ gốc)</option>
+                    <option value="">Không dùng Quy trình (chỉ test Hồ sơ gốc)</option>
                   </select>
                 </div>
               )}
@@ -1190,7 +1190,7 @@ export default function AgentManagePage() {
                           <p className="text-[11px] text-[#64748B] truncate">{conn.accountLabel}</p>
                           {usedInTemplates.some((t) => t.targetConnectionIds.includes(conn.id)) && (
                             <p className="text-[10px] font-semibold text-[#047857] mt-0.5">
-                              Đang nối trong Template:{' '}
+                              Đang nối trong Quy trình:{' '}
                               {usedInTemplates
                                 .filter((t) => t.targetConnectionIds.includes(conn.id))
                                 .map((t) => t.name)
@@ -1325,7 +1325,7 @@ export default function AgentManagePage() {
               </h3>
               <p className="text-xs text-[#64748B] mt-0.5">
                 Hiển thị trước công cụ của <strong>các nền tảng bạn đã kết nối</strong>. Cấu hình này
-                áp dụng mặc định cho mọi Template trừ khi Node trên Canvas Bước 3 bật{' '}
+                áp dụng mặc định cho mọi Quy trình trừ khi Node trên Canvas Bước 3 bật{' '}
                 <em>Ghi đè riêng</em>.
               </p>
             </div>

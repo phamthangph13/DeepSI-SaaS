@@ -227,7 +227,7 @@ export async function POST(
         kind: 'messenger_reply',
         incomingText: text || '[Tệp đính kèm Telegram]',
         outputText:
-          '[Đã dừng] Không có Template phối hợp nào đang BẬT cho Bot Telegram này (vào Bước 4 · Vận hành để bật chạy).',
+          '[Đã dừng] Không có Quy trình phối hợp nào đang BẬT cho Bot Telegram này (vào Bước 4 · Vận hành để bật chạy).',
         provider: 'policy-guard',
         status: 'skipped_by_policy',
       });

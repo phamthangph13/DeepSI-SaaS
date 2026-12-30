@@ -146,7 +146,7 @@ export default function WorkspaceRunTemplatesPage() {
       );
       if (missingChannels.length > 0) {
         setErrorMsg(
-          `Template "${missingChannels[0].name}" chưa gắn kênh (Fanpage / Zalo / Telegram) nào! Hãy bấm "Phạm vi" hoặc "Sửa sơ đồ" để kéo kênh vào trước khi bật chạy.`
+          `Quy trình "${missingChannels[0].name}" chưa gắn kênh (Fanpage / Zalo / Telegram) nào! Hãy bấm "Phạm vi" hoặc "Sửa sơ đồ" để kéo kênh vào trước khi bật chạy.`
         );
         return;
       }
@@ -165,8 +165,8 @@ export default function WorkspaceRunTemplatesPage() {
         setTemplates(data.templates ?? []);
         setNotice(
           isRunning
-            ? `Đã kích hoạt chạy tự động 24/7 cho ${ids.length} template!`
-            : `Đã tạm dừng ${ids.length} template.`
+            ? `Đã kích hoạt chạy tự động 24/7 cho ${ids.length} quy trình!`
+            : `Đã tạm dừng ${ids.length} quy trình.`
         );
       }
     } finally {
@@ -175,7 +175,7 @@ export default function WorkspaceRunTemplatesPage() {
   };
 
   const handleDelete = async (tpl: AgentWorkflowTemplate) => {
-    if (!window.confirm(`Xóa vĩnh viễn template "${tpl.name}"?`)) return;
+    if (!window.confirm(`Xóa vĩnh viễn quy trình "${tpl.name}"?`)) return;
     setBusyKey(tpl.id);
     try {
       const res = await fetch(`/api/workspace/workflows?id=${encodeURIComponent(tpl.id)}`, {
@@ -184,7 +184,7 @@ export default function WorkspaceRunTemplatesPage() {
       if (res.ok) {
         setTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
         setSelectedIds((prev) => prev.filter((id) => id !== tpl.id));
-        setNotice(`Đã xóa template "${tpl.name}".`);
+        setNotice(`Đã xóa quy trình "${tpl.name}".`);
       }
     } finally {
       setBusyKey(null);
@@ -264,7 +264,7 @@ export default function WorkspaceRunTemplatesPage() {
             </span>
           </div>
           <p className="text-[11px] text-[#64748B] mt-0.5">
-            Bước 4 / 4 · Bật tắt Template, quan sát Văn phòng Pixel trực tiếp và duyệt thao tác AI.
+            Bước 4 / 4 · Bật tắt Quy trình, quan sát Văn phòng Pixel trực tiếp và duyệt thao tác AI.
           </p>
         </div>
 
@@ -273,7 +273,7 @@ export default function WorkspaceRunTemplatesPage() {
           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-3.5 py-2 shrink-0 self-start lg:self-auto"
         >
           <Plus className="h-3.5 w-3.5" />
-          Thiết kế template mới
+          Thiết kế quy trình mới
         </Link>
       </div>
 
@@ -288,7 +288,7 @@ export default function WorkspaceRunTemplatesPage() {
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          Template ({runningCount}/{templates.length})
+          Quy trình ({runningCount}/{templates.length})
         </button>
         <button
           type="button"
@@ -612,7 +612,7 @@ export default function WorkspaceRunTemplatesPage() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-45 text-white text-xs font-semibold px-3.5 py-2 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" />
-              Chạy các template đã chọn
+              Chạy các quy trình đã chọn
             </button>
             <button
               type="button"
@@ -630,15 +630,15 @@ export default function WorkspaceRunTemplatesPage() {
       {/* Templates Runner List */}
       <div className="rounded-xl border border-[#CBD5E1] bg-white divide-y divide-[#E2E8F0] overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-[#64748B]">Đang tải danh sách template...</div>
+          <div className="p-8 text-center text-sm text-[#64748B]">Đang tải danh sách quy trình...</div>
         ) : templates.length === 0 ? (
           <div className="p-10 text-center space-y-3">
             <p className="text-sm font-semibold text-[#0F172A]">
-              Bạn chưa lưu template sơ đồ phối hợp nào
+              Bạn chưa lưu quy trình phối hợp nào
             </p>
             <p className="text-xs text-[#64748B] max-w-md mx-auto">
               Sang mục <strong>3. Phối hợp Nhân sự AI</strong> để kéo thả, chọn mẫu nhanh và lưu
-              template đầu tiên (VD: Kịch bản bán hàng ca đêm), sau đó quay lại đây để bật chạy.
+              quy trình đầu tiên (VD: Bán hàng ca đêm), sau đó quay lại đây để bật chạy.
             </p>
             <Link
               href="/workspace/phoi-hop"
@@ -682,7 +682,7 @@ export default function WorkspaceRunTemplatesPage() {
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleSelect(tpl.id)}
-                      aria-label={`Chọn template ${tpl.name}`}
+                      aria-label={`Chọn quy trình ${tpl.name}`}
                       className="h-4 w-4 accent-[#0284C7] mt-1 shrink-0"
                     />
                     <div className="min-w-0 space-y-1.5">
@@ -742,8 +742,8 @@ export default function WorkspaceRunTemplatesPage() {
                         <div className="rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2.5 py-1.5 inline-flex items-center gap-1.5 text-[11px] text-[#92400E]">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            Trùng kênh <strong>{conflictNames.join(', ')}</strong> với Template khác
-                            đang chạy — hệ thống ưu tiên Template kích hoạt gần nhất.
+                            Trùng kênh <strong>{conflictNames.join(', ')}</strong> với Quy trình khác
+                            đang chạy — hệ thống ưu tiên Quy trình kích hoạt gần nhất.
                           </span>
                         </div>
                       )}
@@ -865,7 +865,7 @@ export default function WorkspaceRunTemplatesPage() {
                       disabled={busyKey === tpl.id}
                       onClick={() => handleDelete(tpl)}
                       className="p-2 rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#DC2626] hover:border-[#FECACA] cursor-pointer"
-                      title="Xóa template"
+                      title="Xóa quy trình"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -880,7 +880,7 @@ export default function WorkspaceRunTemplatesPage() {
                     </p>
                     {tpl.edges.length === 0 ? (
                       <p className="text-xs text-[#64748B]">
-                        Template này chưa có dây nối phối hợp nào. Bấm <strong>Sửa sơ đồ</strong> để
+                        Quy trình này chưa có dây nối phối hợp nào. Bấm <strong>Sửa sơ đồ</strong> để
                         nối dây.
                       </p>
                     ) : (

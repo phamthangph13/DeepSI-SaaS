@@ -1595,7 +1595,7 @@ export function PixelLiveMonitorOffice({
             onChange={(e) => setTestTplId(e.target.value)}
             className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] sm:w-52"
           >
-            <option value="">Template đang chạy</option>
+            <option value="">Quy trình đang chạy</option>
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.isRunning ? '● ' : ''}
