@@ -251,77 +251,78 @@ export default function WorkspaceRunTemplatesPage() {
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
-            Bước 4 / 4 · Kích hoạt &amp; Giám sát vận hành 24/7
-          </p>
-          <h2 className="font-serif text-2xl font-semibold text-[#0F172A] mt-0.5">
-            Chạy Template Phối hợp ({runningCount}/{templates.length} đang chạy)
-          </h2>
-          <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-            Chọn 1 hoặc nhiều template sơ đồ bạn đã thiết kế ở Bước 3 để bật chạy song song 24/7
-            hoặc tạm dừng bất cứ lúc nào.
+    <div className="space-y-3.5">
+      {/* Compact Single-Row Header + Segmented View Tabs */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-serif text-xl sm:text-2xl font-semibold text-[#0F172A]">
+              Vận hành &amp; Giám sát 24/7
+            </h2>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-bold text-[#047857]">
+              {runningCount}/{templates.length} đang chạy
+            </span>
+          </div>
+          <p className="text-[11px] text-[#64748B] mt-0.5">
+            Bước 4 / 4 · Bật tắt Template, quan sát Văn phòng Pixel trực tiếp và duyệt thao tác AI.
           </p>
         </div>
 
         <Link
           href="/workspace/phoi-hop"
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-4 py-2.5 shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold px-3.5 py-2 shrink-0 self-start lg:self-auto"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-3.5 w-3.5" />
           Thiết kế template mới
         </Link>
       </div>
 
-      {/* Segmented View Switcher */}
-      <div className="inline-flex flex-wrap rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-1 gap-1">
+      {/* Compact Segmented View Switcher */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-1 w-fit max-w-full">
         <button
           type="button"
           onClick={() => setActiveTab('templates')}
-          className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'templates'
               ? 'bg-[#0284C7] text-white'
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          Template phối hợp ({runningCount}/{templates.length})
+          Template ({runningCount}/{templates.length})
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('monitor')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'monitor'
               ? 'bg-[#0284C7] text-white'
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
           <span className="h-2 w-2 rounded-full bg-[#22C55E]" />
-          <span>Giám sát Thực tế (Pixel)</span>
+          <span>Giám sát Pixel</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('simulator')}
-          className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'simulator'
               ? 'bg-[#0284C7] text-white'
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          Mô phỏng Agentic (DeepSI-M1)
+          Mô phỏng M1
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('approvals')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'approvals'
               ? 'bg-[#0284C7] text-white'
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          <span>Hàng đợi Duyệt &amp; Nhật ký 24/7</span>
+          <span>Duyệt &amp; Nhật ký</span>
           {pendingApprovalsCount > 0 && (
             <span className="rounded-full bg-[#DC2626] text-white px-1.5 py-0.5 text-[10px] font-bold leading-none">
               {pendingApprovalsCount}
@@ -750,7 +751,9 @@ export default function WorkspaceRunTemplatesPage() {
                       {/* Compact Visual Preview of Platforms & Pixel Staff inside this Template */}
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {platformNodes.map((pn) => {
-                          const c = connections.find((item) => item.platformId === pn.refId);
+                          const c = connections.find(
+                            (item) => item.id === pn.refId || item.platformId === pn.refId
+                          );
                           return (
                             <span
                               key={pn.id}
@@ -760,7 +763,7 @@ export default function WorkspaceRunTemplatesPage() {
                                 slugOrId={c?.platformName || pn.refId}
                                 size={18}
                               />
-                              {c?.platformName || pn.refId}
+                              {c?.accountLabel || c?.platformName || pn.refId}
                             </span>
                           );
                         })}
@@ -919,7 +922,7 @@ export default function WorkspaceRunTemplatesPage() {
         <TemplateScopeModal
           templateName={scopeEditingTpl.name}
           connections={connections}
-          knowledgeDocs={user.knowledgeDocs}
+          knowledgeDocs={user.knowledgeDocs.filter((d) => d.kind !== 'agent-custom')}
           initialScope={{
             targetConnectionIds: scopeEditingTpl.targetConnectionIds ?? [],
             docScopeMode:
