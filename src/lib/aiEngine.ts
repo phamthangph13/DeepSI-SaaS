@@ -47,36 +47,25 @@ export interface DeepSICompletionResult {
 
 export type DeepSITaskTier = 'live_chat' | 'deep_reasoning' | 'background';
 
+export const PRIMARY_DEEPSI_MODEL = 'nemotron-3.5-lightning-30b-a3b';
+
 export function getDeepSIConfig() {
-  const pinned = process.env.DEEPSI_FORCE_MODEL?.trim() || '';
+  const model = process.env.DEEPSI_FORCE_MODEL?.trim() || PRIMARY_DEEPSI_MODEL;
   return {
     baseUrl: (process.env.DEEPSI_API_BASE_URL || 'https://service.deepsi.space/v1').replace(/\/$/, ''),
     apiKey: process.env.DEEPSI_API_KEY?.trim() || '',
-    pinnedModel: pinned,
-    model: pinned || process.env.DEEPSI_MODEL?.trim() || 'qwen4-35b-a3b',
-    fastChatModel: pinned || 'qwen4-35b-a3b',
-    reasoningModel: pinned || 'deepsi-s1',
-    economyModel: pinned || 'deepsi-m1',
+    model,
     ocrModel: process.env.DEEPSI_OCR_MODEL?.trim() || 'deepsi-v1',
   };
 }
 
 /**
- * Evidence-backed Multi-Model Tiered Router (measured directly on service.deepsi.space):
- * - live_chat (AG-01/02/04/05): qwen4-35b-a3b (3.2-4.3s, 1x burn, natural VN) -> fallback deepsi-m1
- * - deep_reasoning (AG-03/06): deepsi-s1 (7.2s deep reasoning) -> fallback qwen4-35b-a3b -> deepsi-m1
- * - background (/compact, AG-07, AG-10): deepsi-m1 (cheapest 200/600 d/1M) -> fallback qwen4-35b-a3b
+ * Single lean primary model (zero multi-model fallback bloat):
+ * nemotron-3.5-lightning-30b-a3b with reasoning disabled (1.5-3.8s text/tools, 4.5-8.1s vision).
  */
-export function resolveModelChain(tier: DeepSITaskTier = 'live_chat'): string[] {
-  const cfg = getDeepSIConfig();
-  if (cfg.pinnedModel) return [cfg.pinnedModel];
-  if (tier === 'deep_reasoning') {
-    return Array.from(new Set([cfg.reasoningModel, cfg.fastChatModel, cfg.economyModel]));
-  }
-  if (tier === 'background') {
-    return Array.from(new Set([cfg.economyModel, cfg.fastChatModel]));
-  }
-  return Array.from(new Set([cfg.fastChatModel, cfg.economyModel]));
+export function resolveModelChain(_tier: DeepSITaskTier = 'live_chat'): string[] {
+  void _tier;
+  return [getDeepSIConfig().model];
 }
 
 export function sanitizeModelOutput(raw: string): string {
@@ -131,101 +120,96 @@ export async function callDeepSIM1(input: {
     };
   }
 
-  const modeTemp = input.reasoningMode === 'thinking' ? 0.5 : input.reasoningMode === 'instruct' ? 0.2 : 0.35;
-  const modeMaxTokens = input.reasoningMode === 'thinking' ? 4096 : 2048;
+  const hasTools = Boolean(input.tools && input.tools.length > 0);
   const hasImagePart = input.messages.some(
     (m) =>
       Array.isArray(m.content) &&
       m.content.some((p) => p.type === 'image_url' || p.type === 'video_url')
   );
-  // Fast-fail multimodal calls so Vercel 60s limit never kills the Lambda silently
-  const effectiveTimeoutMs = input.timeoutMs ?? (hasImagePart ? 14_000 : 22_000);
-  const candidates = input.modelOverride
-    ? [input.modelOverride]
-    : hasImagePart
-      ? [cfg.economyModel] // Don't loop multiple models if gateway vision GPU is hanging
-      : resolveModelChain(
-          input.taskTier || (input.reasoningMode === 'thinking' ? 'deep_reasoning' : 'live_chat')
-        );
+  const targetModel = input.modelOverride || cfg.model;
+  const effectiveTimeoutMs = input.timeoutMs ?? (hasImagePart ? 20_000 : 18_000);
 
-  let lastError = '';
-  for (let i = 0; i < candidates.length; i++) {
-    const candidateModel = candidates[i];
-    const perTryTimeout = i === 0 ? effectiveTimeoutMs : Math.min(18_000, effectiveTimeoutMs);
-    try {
-      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.apiKey}`,
-        },
-        signal: AbortSignal.timeout(perTryTimeout),
-        body: JSON.stringify({
-          model: candidateModel,
-          temperature: input.temperature ?? modeTemp,
-          max_tokens: Math.max(2048, input.maxTokens ?? modeMaxTokens),
-          messages: input.messages,
-          ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
-        }),
-      });
+  try {
+    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.apiKey}`,
+      },
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: input.temperature ?? 0.25,
+        max_tokens: Math.min(2048, Math.max(512, input.maxTokens ?? 1024)),
+        // Disable reasoning for ultra-fast latency (1.5-3.8s text/tools, 4.5-8.1s vision)
+        chat_template_kwargs: { enable_thinking: false },
+        reasoning_effort: 'none',
+        // Explicitly set tool_choice:'none' when no tools provided to prevent phantom gateway tool calls
+        ...(hasTools ? { tools: input.tools } : { tool_choice: 'none' }),
+        messages: input.messages,
+      }),
+    });
 
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        lastError = json?.error?.message || `${candidateModel} HTTP ${res.status}`;
-        continue;
-      }
-
-      const msg = json?.choices?.[0]?.message || {};
-      const rawContent = typeof msg.content === 'string' ? msg.content.trim() : '';
-      const content = sanitizeModelOutput(rawContent);
-      const rawToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      const toolCalls = rawToolCalls.map(
-        (tc: { id?: string; function?: { name?: string; arguments?: string } }) => {
-          let parsedArgs: Record<string, unknown> = {};
-          try {
-            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-          } catch {
-            parsedArgs = {};
-          }
-          return {
-            id: tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
-            name: tc.function?.name || '',
-            args: parsedArgs,
-          };
-        }
-      );
-
-      const promptTokens =
-        typeof json?.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : undefined;
-      const completionTokens =
-        typeof json?.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : undefined;
-      const totalTokens =
-        typeof json?.usage?.total_tokens === 'number'
-          ? json.usage.total_tokens
-          : Math.ceil((JSON.stringify(input.messages).length + content.length) / 2.5);
-
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
       return {
-        ok: true,
-        content,
-        toolCalls,
-        totalTokens,
-        promptTokens,
-        completionTokens,
-        model: typeof json?.model === 'string' ? json.model : candidateModel,
+        ok: false,
+        content: '',
+        toolCalls: [],
+        totalTokens: 0,
+        model: targetModel,
+        error: json?.error?.message || `${targetModel} HTTP ${res.status}`,
       };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : `Lỗi kết nối ${candidateModel}.`;
     }
-  }
 
-  return {
-    ok: false,
-    content: '',
-    toolCalls: [],
-    totalTokens: 0,
-    model: candidates[0] || cfg.model,
-    error: lastError || 'Không thể kết nối các model DeepSI Gateway.',
-  };
+    const msg = json?.choices?.[0]?.message || {};
+    const rawContent = typeof msg.content === 'string' ? msg.content.trim() : '';
+    const content = sanitizeModelOutput(rawContent);
+    const rawToolCalls = hasTools && Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    const toolCalls = rawToolCalls.map(
+      (tc: { id?: string; function?: { name?: string; arguments?: string } }) => {
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        return {
+          id: tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+          name: tc.function?.name || '',
+          args: parsedArgs,
+        };
+      }
+    );
+
+    const promptTokens =
+      typeof json?.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : undefined;
+    const completionTokens =
+      typeof json?.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : undefined;
+    const totalTokens =
+      typeof json?.usage?.total_tokens === 'number'
+        ? json.usage.total_tokens
+        : Math.ceil((JSON.stringify(input.messages).length + content.length) / 2.5);
+
+    return {
+      ok: true,
+      content,
+      toolCalls,
+      totalTokens,
+      promptTokens,
+      completionTokens,
+      model: typeof json?.model === 'string' ? json.model : targetModel,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      content: '',
+      toolCalls: [],
+      totalTokens: 0,
+      model: targetModel,
+      error: err instanceof Error ? err.message : `Lỗi kết nối ${targetModel}.`,
+    };
+  }
 }
 
 /**

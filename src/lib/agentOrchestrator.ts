@@ -46,7 +46,6 @@ import {
 import {
   buildAgentSystemPrompt,
   filterToolKeysForTurn,
-  getRoleReasoningMode,
 } from '@/lib/promptBuilder';
 import {
   buildNaturalFallbackReply,
@@ -677,46 +676,14 @@ export async function runAgenticWorkflow(input: {
       description: `${role.id} đang đọc ${permittedDocs.length} SOP${input.mediaCount ? ` + ${input.mediaCount} ảnh/file` : ''} & phân tích yêu cầu khách...`,
     });
 
-    const reasoningMode = getRoleReasoningMode(role.id);
-    // Route AG-03 (complaints) & AG-06 (bill check) to deep_reasoning (deepsi-s1),
-    // and AG-01/02/04/05/07 to live_chat (qwen4-35b-a3b: 3.2-4.3s, natural VN!)
-    const roleTaskTier =
-      role.id === 'AG-03' || role.id === 'AG-06'
-        ? 'deep_reasoning'
-        : role.id === 'AG-10'
-          ? 'background'
-          : 'live_chat';
     const hasActiveMedia = Boolean(input.mediaParts && input.mediaParts.length > 0);
-    let m1 = await callDeepSIM1({
+    // Single lean call on nemotron-3.5-lightning-30b-a3b (no reasoning, no fallback bloat!)
+    const m1 = await callDeepSIM1({
       messages,
       tools: openaiTools,
-      reasoningMode,
-      taskTier: roleTaskTier,
-      maxTokens: reasoningMode === 'thinking' ? 4096 : 2048,
-      timeoutMs: hasActiveMedia ? 14_000 : 22_000,
+      maxTokens: 1024,
+      timeoutMs: hasActiveMedia ? 22_000 : 18_000,
     });
-
-    // Fast-fail graceful recovery if upstream vision times out (instead of hanging to Vercel 60s kill!)
-    if (!m1.ok && hasActiveMedia) {
-      const textOnlyMessages: DeepSIMessage[] = [
-        { role: 'system', content: systemPrompt },
-        ...historyMsgs,
-        {
-          role: 'user',
-          content:
-            `${safeIncomingText}\n\n` +
-            `[Hệ thống: Hiện chưa đọc trực tiếp được nội dung hình ảnh/tệp đính kèm từ máy chủ thị giác trong lượt này. Hãy xin lỗi khách nhẹ nhàng đúng xưng hô, xác nhận đã nhận tệp, và mời khách mô tả ngắn nội dung/nhu cầu bằng chữ hoặc chờ nhân viên kiểm tra trực tiếp.]`,
-        },
-      ];
-      m1 = await callDeepSIM1({
-        messages: textOnlyMessages,
-        tools: openaiTools,
-        reasoningMode: 'instruct',
-        taskTier: 'live_chat',
-        maxTokens: 2048,
-        timeoutMs: 18_000,
-      });
-    }
 
     const stepToolLogs: ExecutedToolLog[] = [];
     let stepTokens = m1.totalTokens;

@@ -102,6 +102,8 @@ export function detectIdentityLeak(raw: string): boolean {
     /\balibaba\s*cloud\b/i,
     /\bclaude\s*(?:sonnet|opus|haiku)\b/i,
     /\bnemotron\b/i,
+    /\bnvidia\b/i,
+    /mô\s*hình\s*ngôn\s*ngữ/i,
     /ra\s*mắt\s*ngày\s*20\/11\/2026/i,
     /được\s*kiểm\s*duyệt\s*và\s*tuân\s*thủ\s*tại\s*việt\s*nam/i,
     /không\s*thể\s*tiết\s*lộ\s*hướng\s*dẫn\s*nội\s*bộ/i,

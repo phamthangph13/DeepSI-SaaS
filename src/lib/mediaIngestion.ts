@@ -1,6 +1,5 @@
 import {
   callDeepSIM1,
-  extractTextViaDeepSIOcr,
   type DeepSIMessagePart,
 } from '@/lib/aiEngine';
 import { estimateVietnameseTokens, redactSensitiveSecrets } from '@/lib/conversationMemory';
@@ -210,34 +209,16 @@ export async function ingestIncomingAttachments(
       const normMime = dl.mimeType.startsWith('image/') ? dl.mimeType : 'image/jpeg';
       const dataUrl = `data:${normMime};base64,${dl.buffer.toString('base64')}`;
 
-      // Pipeline DeepSI-V1 -> DeepSI-M1:
-      // Try fast OCR via DeepSI-V1 first (PNG/JPEG only). If text is extracted cleanly,
-      // pass text directly into DeepSI-M1 and skip resending heavy image base64 payload!
+      // Direct lean Vision on nemotron-3.5-lightning-30b-a3b (no reasoning, 4.5-8.1s, free tier).
+      // Skips slow /v1/ocr pre-pass completely!
+      activeTurnParts.push({
+        type: 'image_url',
+        image_url: { url: dataUrl, detail: 'auto' },
+      });
+      totalTokens += 900;
+
       let extractedNote = '';
-      if (/^image\/(?:png|jpe?g)$/i.test(normMime)) {
-        const ocr = await extractTextViaDeepSIOcr({ dataUrl }).catch(() => ({
-          ok: false,
-          text: '',
-          tokensUsed: 0,
-        }));
-        if (ocr.ok && ocr.text) {
-          const redacted = redactSensitiveSecrets(ocr.text).slice(0, 2400);
-          if (redacted !== ocr.text.slice(0, 2400)) sensitiveWarning = true;
-          extractedNote = redacted;
-          totalTokens += estimateVietnameseTokens(redacted);
-        }
-      }
-
-      // Only attach raw image_url for DeepSI-M1 Vision when V1 returned no text
-      if (!extractedNote) {
-        activeTurnParts.push({
-          type: 'image_url',
-          image_url: { url: dataUrl, detail: 'auto' },
-        });
-        totalTokens += 1_100;
-      }
-
-      if (!extractedNote && options.summarizeImagesForMemory) {
+      if (options.summarizeImagesForMemory) {
         const descRes = await callDeepSIM1({
           messages: [
             {
@@ -245,15 +226,14 @@ export async function ingestIncomingAttachments(
               content: [
                 {
                   type: 'text',
-                  text: 'Tóm tắt ngắn gọn 1–3 câu nội dung ảnh này bằng tiếng Việt (sản phẩm, lỗi, hoặc thông tin bill chuyển khoản nếu có). Tuyệt đối KHÔNG chép lại số thẻ ngân hàng/CCCD/OTP.',
+                  text: 'Tóm tắt ngắn gọn 1–3 câu nội dung/chữ trong ảnh này bằng tiếng Việt (sản phẩm, lỗi, hoặc thông tin bill chuyển khoản nếu có). Tuyệt đối KHÔNG chép lại số thẻ ngân hàng/CCCD/OTP.',
                 },
                 { type: 'image_url', image_url: { url: dataUrl, detail: 'low' } },
               ],
             },
           ],
-          reasoningMode: 'instruct',
-          maxTokens: 2048,
-          timeoutMs: 12_000,
+          maxTokens: 768,
+          timeoutMs: 16_000,
         });
         if (descRes.ok && descRes.content) {
           extractedNote = redactSensitiveSecrets(descRes.content).slice(0, 600);
@@ -263,8 +243,8 @@ export async function ingestIncomingAttachments(
 
       summaryLines.push(
         extractedNote
-          ? `[Nội dung ảnh "${label}" (DeepSI-V1 OCR)]:\n${extractedNote}`
-          : `[Ảnh khách gửi: ${label} — AI đã tiếp nhận ảnh]`
+          ? `[Nội dung ảnh "${label}"]:\n${extractedNote}`
+          : `[Ảnh khách gửi: ${label} — AI đã tiếp nhận trực tiếp ảnh ở lượt này]`
       );
       continue;
     }
