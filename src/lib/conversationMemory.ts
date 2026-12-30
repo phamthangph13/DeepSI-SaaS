@@ -588,6 +588,7 @@ export async function compactConversationThread(
         },
       ],
       reasoningMode: 'instruct',
+      taskTier: 'background',
       maxTokens: 2048,
       temperature: 0.2,
     });

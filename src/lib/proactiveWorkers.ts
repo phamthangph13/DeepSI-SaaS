@@ -104,6 +104,7 @@ export async function runAg07IdleFollowups(maxPerRun = 10): Promise<{
         },
       ],
       reasoningMode: 'instruct',
+      taskTier: 'background',
       maxTokens: 2048,
       temperature: 0.45,
     });

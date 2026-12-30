@@ -97,7 +97,10 @@ export function isDegenerateOrMetaReply(raw: string): boolean {
 export function detectIdentityLeak(raw: string): boolean {
   if (!raw) return false;
   const checks = [
-    /\bdeepsi[-\s]?m1\b/i,
+    /\bdeepsi[-\s]?(?:m1|s1|v1|e1|3d1)\b/i,
+    /\bqwen\b/i,
+    /\balibaba\s*cloud\b/i,
+    /\bclaude\s*(?:sonnet|opus|haiku)\b/i,
     /\bnemotron\b/i,
     /ra\s*mắt\s*ngày\s*20\/11\/2026/i,
     /được\s*kiểm\s*duyệt\s*và\s*tuân\s*thủ\s*tại\s*việt\s*nam/i,

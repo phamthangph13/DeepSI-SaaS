@@ -678,13 +678,22 @@ export async function runAgenticWorkflow(input: {
     });
 
     const reasoningMode = getRoleReasoningMode(role.id);
+    // Route AG-03 (complaints) & AG-06 (bill check) to deep_reasoning (deepsi-s1),
+    // and AG-01/02/04/05/07 to live_chat (qwen4-35b-a3b: 3.2-4.3s, natural VN!)
+    const roleTaskTier =
+      role.id === 'AG-03' || role.id === 'AG-06'
+        ? 'deep_reasoning'
+        : role.id === 'AG-10'
+          ? 'background'
+          : 'live_chat';
     const hasActiveMedia = Boolean(input.mediaParts && input.mediaParts.length > 0);
     let m1 = await callDeepSIM1({
       messages,
       tools: openaiTools,
       reasoningMode,
+      taskTier: roleTaskTier,
       maxTokens: reasoningMode === 'thinking' ? 4096 : 2048,
-      timeoutMs: hasActiveMedia ? 14_000 : 26_000,
+      timeoutMs: hasActiveMedia ? 14_000 : 22_000,
     });
 
     // Fast-fail graceful recovery if upstream vision times out (instead of hanging to Vercel 60s kill!)
@@ -703,6 +712,7 @@ export async function runAgenticWorkflow(input: {
         messages: textOnlyMessages,
         tools: openaiTools,
         reasoningMode: 'instruct',
+        taskTier: 'live_chat',
         maxTokens: 2048,
         timeoutMs: 18_000,
       });
@@ -878,6 +888,7 @@ export async function runAgenticWorkflow(input: {
           messages: curMsgs,
           tools: Date.now() < workflowDeadlineMs - 16_000 ? openaiTools : undefined,
           reasoningMode: 'instruct',
+          taskTier: 'live_chat',
           maxTokens: 2048,
           timeoutMs: Math.max(10_000, Math.min(20_000, workflowDeadlineMs - Date.now())),
         });
