@@ -44,7 +44,7 @@ import {
 import { WorkflowNodeInspector } from '@/components/workspace/WorkflowNodeInspector';
 import { WorkflowPlatformNodeInspector } from '@/components/workspace/WorkflowPlatformNodeInspector';
 import { WorkflowConditionEditor } from '@/components/workspace/WorkflowConditionEditor';
-import { detectPlatformFamily } from '@/lib/governance';
+import { detectPlatformFamily, getEffectiveSpreadsheetTabs } from '@/lib/governance';
 
 const NODE_W = 220;
 const NODE_H = 100;
@@ -1327,7 +1327,15 @@ export function AgentWorkflowCanvas({
                       const fam = detectPlatformFamily(conn?.platformName || node.refId);
                       if (fam === 'google-sheets' || fam === 'google-mail') {
                         if (p.allowedSpreadsheets && p.allowedSpreadsheets.length > 0) {
-                          badges.push(`Sheets: ${p.allowedSpreadsheets.length} file`);
+                          const totalTabs = p.allowedSpreadsheets.reduce(
+                            (sum, r) => sum + getEffectiveSpreadsheetTabs(r).length,
+                            0
+                          );
+                          badges.push(
+                            totalTabs > 0
+                              ? `Sheets: ${p.allowedSpreadsheets.length} file (${totalTabs} tab)`
+                              : `Sheets: ${p.allowedSpreadsheets.length} file`
+                          );
                         }
                         if (p.allowedDriveFiles && p.allowedDriveFiles.length > 0) {
                           badges.push(`Drive: ${p.allowedDriveFiles.length} tệp`);

@@ -106,13 +106,32 @@ function sanitizePlatformConfig(raw: unknown): WorkflowPlatformNodeConfig | unde
       const spreadsheetId = typeof obj.spreadsheetId === 'string' ? obj.spreadsheetId.trim().slice(0, 128) : '';
       const spreadsheetName = typeof obj.spreadsheetName === 'string' ? obj.spreadsheetName.trim().slice(0, 200) : '';
       if (!spreadsheetId) continue;
+      const sheetTitlesRaw = Array.isArray(obj.sheetTitles)
+        ? Array.from(
+            new Set(
+              obj.sheetTitles
+                .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+                .map((t) => t.trim().slice(0, 120))
+            )
+          ).slice(0, 40)
+        : undefined;
+      const singleSheetTitle =
+        typeof obj.sheetTitle === 'string' && obj.sheetTitle.trim()
+          ? obj.sheetTitle.trim().slice(0, 120)
+          : undefined;
       list.push({
         spreadsheetId,
         spreadsheetName: spreadsheetName || spreadsheetId,
+        sheetTitles:
+          sheetTitlesRaw && sheetTitlesRaw.length > 0
+            ? sheetTitlesRaw
+            : singleSheetTitle
+              ? [singleSheetTitle]
+              : undefined,
         sheetTitle:
-          typeof obj.sheetTitle === 'string' && obj.sheetTitle.trim()
-            ? obj.sheetTitle.trim().slice(0, 120)
-            : undefined,
+          sheetTitlesRaw && sheetTitlesRaw.length > 0
+            ? sheetTitlesRaw[0]
+            : singleSheetTitle,
         access: obj.access === 'read-write' ? 'read-write' : 'read',
       });
     }

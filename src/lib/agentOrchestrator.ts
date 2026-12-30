@@ -11,6 +11,7 @@ import {
 } from '@/lib/cmsStore';
 import {
   detectPlatformFamily,
+  getEffectiveSpreadsheetTabs,
   resolveEffectiveDocs,
   type WorkflowEdgeCondition,
   type WorkflowPlatformNodeConfig,
@@ -30,6 +31,11 @@ import {
 } from '@/lib/agentTools';
 import { executeRealToolAction } from '@/lib/toolExecutor';
 import { createPendingApproval } from '@/lib/approvals';
+import {
+  pushLiveRunStep,
+  startLiveRun,
+  type LiveRunChannelFamily,
+} from '@/lib/liveMonitor';
 
 export interface ExecutedToolLog {
   toolKey: string;
@@ -116,11 +122,14 @@ export async function runAgenticWorkflow(input: {
   isComment?: boolean;
   targetRecipientId?: string;
   targetCommentId?: string;
+  customerName?: string;
   agentIdOverride?: string;
   templateOverride?: AgentWorkflowTemplate | null;
   dryRun?: boolean;
+  recordLiveMonitor?: boolean;
 }): Promise<OrchestratorResult> {
   const dryRun = Boolean(input.dryRun);
+  const trackLive = !dryRun || Boolean(input.recordLiveMonitor);
   const [allRoles, allConnections] = await Promise.all([
     listAgentRoles(),
     listUserConnections(input.user.id),
@@ -229,6 +238,47 @@ export async function runAgenticWorkflow(input: {
 
   const MAX_HOPS = 3;
 
+  // Start real-time Pixel Office Live Monitor telemetry record
+  const rawFamily = input.connection
+    ? detectPlatformFamily(input.connection.platformName || input.connection.platformId)
+    : 'simulator';
+  const channelFamily: LiveRunChannelFamily =
+    rawFamily === 'facebook' ||
+    rawFamily === 'instagram' ||
+    rawFamily === 'zalo' ||
+    rawFamily === 'telegram'
+      ? rawFamily
+      : dryRun
+        ? 'simulator'
+        : 'scheduled';
+  const customerId =
+    input.targetRecipientId ||
+    input.targetCommentId ||
+    (dryRun ? `sim-${Date.now().toString(36)}` : `cust-${Date.now().toString(36)}`);
+  const customerName =
+    input.customerName ||
+    (input.targetRecipientId
+      ? `Khách #${input.targetRecipientId.slice(-4)}`
+      : dryRun
+        ? 'Khách thử nghiệm'
+        : 'Tác vụ tự động');
+
+  const liveRunId = trackLive
+    ? await startLiveRun({
+        userId: input.user.id,
+        channelFamily,
+        channelLabel,
+        customerId,
+        customerName,
+        incomingText: input.incomingText,
+        agentId: finalAgentId,
+        agentTitle: finalAgentTitle,
+        templateId: template?.id,
+        templateName: template?.name,
+        isSimulation: dryRun,
+      })
+    : null;
+
   for (let hop = 0; hop < MAX_HOPS; hop++) {
     const stepStart = Date.now();
     const agentId = currentNode?.refId || fallbackAgentId;
@@ -326,6 +376,14 @@ export async function runAgenticWorkflow(input: {
         durationMs: Date.now() - stepStart,
       });
       handoffContextSummary = `Chuyển từ ${role.title} do khớp từ khóa điều kiện: ${describeEdgeConditions(fastMatchedEdge.edge)}`;
+      await pushLiveRunStep(liveRunId, {
+        stage: 'handoff',
+        agentId: targetRole.id,
+        agentTitle: targetRole.title,
+        previousAgentId: role.id,
+        targetAgentId: targetRole.id,
+        description: `${role.id} chuyển nhanh khách cho ${targetRole.id} (${describeEdgeConditions(fastMatchedEdge.edge)})`,
+      });
       currentNode = fastMatchedEdge.targetNode;
       continue;
     }
@@ -383,10 +441,12 @@ export async function runAgenticWorkflow(input: {
         if (pCfg?.allowedSpreadsheets && pCfg.allowedSpreadsheets.length > 0) {
           details.push(
             `Google Sheets được phép: ${pCfg.allowedSpreadsheets
-              .map(
-                (s) =>
-                  `"${s.spreadsheetName}"${s.sheetTitle ? ` (Tab ${s.sheetTitle})` : ''} [${s.access === 'read-write' ? 'Đọc+Ghi' : 'Chỉ đọc'}]`
-              )
+              .map((s) => {
+                const tabs = getEffectiveSpreadsheetTabs(s);
+                const tabStr =
+                  tabs.length > 0 ? ` (Tabs: ${tabs.join(', ')})` : ' (Tất cả tab)';
+                return `"${s.spreadsheetName}"${tabStr} [${s.access === 'read-write' ? 'Đọc+Ghi' : 'Chỉ đọc'}]`;
+              })
               .join(', ')}`
           );
         } else if (detectPlatformFamily(pConn.platformName || pConn.platformId) === 'google-sheets') {
@@ -438,6 +498,13 @@ export async function runAgenticWorkflow(input: {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: input.incomingText },
     ];
+
+    await pushLiveRunStep(liveRunId, {
+      stage: 'thinking',
+      agentId: role.id,
+      agentTitle: role.title,
+      description: `${role.id} đang đọc ${permittedDocs.length} SOP & phân tích yêu cầu khách...`,
+    });
 
     const m1 = await callDeepSIM1({
       messages,
@@ -502,6 +569,16 @@ export async function runAgenticWorkflow(input: {
           const needsApproval =
             effectiveToolModes[tc.name] === 'telegram-approval' ||
             tc.name === 'tg_send_approval_card';
+
+          await pushLiveRunStep(liveRunId, {
+            stage: needsApproval ? 'waiting_approval' : 'tool_calling',
+            agentId: role.id,
+            agentTitle: role.title,
+            activeToolKey: tc.name,
+            description: needsApproval
+              ? `${role.id} đang tạo thẻ xin duyệt cho "${spec?.label || tc.name}"...`
+              : `${role.id} đang chạy công cụ: ${spec?.label || tc.name}`,
+          });
 
           let outcome: string;
           if (needsApproval) {
@@ -588,6 +665,15 @@ export async function runAgenticWorkflow(input: {
             tokensUsed: stepTokens,
             durationMs: Date.now() - stepStart,
           });
+          await pushLiveRunStep(liveRunId, {
+            stage: 'handoff',
+            agentId: handoffTargetNode.refId,
+            agentTitle: resolveRole(handoffTargetNode.refId).title,
+            previousAgentId: role.id,
+            targetAgentId: handoffTargetNode.refId,
+            description: `${role.id} bàn giao ca sang ${handoffTargetNode.refId}: ${handoffReason.slice(0, 80)}`,
+            totalTokens,
+          });
           currentNode = handoffTargetNode;
           continue;
         }
@@ -671,6 +757,20 @@ export async function runAgenticWorkflow(input: {
       tokensUsedThisMonth: u.tokensUsedThisMonth + totalTokens,
     }));
   }
+
+  const finalWaiting =
+    pendingApprovalIds.length > 0 || effectiveApprovalMode === 'draft-approval';
+  await pushLiveRunStep(liveRunId, {
+    stage: finalWaiting ? 'waiting_approval' : 'replied',
+    status: finalWaiting ? 'waiting_approval' : 'completed',
+    agentId: finalAgentId,
+    agentTitle: finalAgentTitle,
+    description: finalWaiting
+      ? `${finalAgentId} đã soạn xong, đang chờ chủ duyệt (${pendingApprovalIds[0] || 'Nháp'})`
+      : `${finalAgentId} đã phản hồi khách hàng xong (${totalTokens.toLocaleString('vi-VN')} token)`,
+    replyPreview: finalReply,
+    totalTokens,
+  });
 
   return {
     replyText: finalReply,

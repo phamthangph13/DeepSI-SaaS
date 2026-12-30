@@ -5,6 +5,7 @@ import {
 } from '@/lib/cmsStore';
 import {
   detectPlatformFamily,
+  getEffectiveSpreadsheetTabs,
   type AllowedSpreadsheetRule,
   type WorkflowPlatformNodeConfig,
 } from '@/lib/governance';
@@ -156,21 +157,26 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
 
     const rawQuery = String(args.query || '').trim();
     const normQuery = normalizeText(rawQuery);
+    const matchesRule = (r: AllowedSpreadsheetRule) => {
+      if (!normQuery) return false;
+      if (normalizeText(r.spreadsheetName).includes(normQuery)) return true;
+      const ruleTabs = getEffectiveSpreadsheetTabs(r);
+      return ruleTabs.some((t) => normalizeText(t).includes(normQuery));
+    };
     const chosenRule = strictSelected
       ? (isWriteTool
-          ? configuredRules.find(
-              (r) =>
-                r.access === 'read-write' &&
-                (!normQuery || normalizeText(r.spreadsheetName).includes(normQuery))
-            ) || configuredRules.find((r) => r.access === 'read-write')
-          : configuredRules.find(
-              (r) => normQuery && normalizeText(r.spreadsheetName).includes(normQuery)
-            ) || configuredRules[0]) || null
+          ? configuredRules.find((r) => r.access === 'read-write' && matchesRule(r)) ||
+            configuredRules.find((r) => r.access === 'read-write')
+          : configuredRules.find(matchesRule) || configuredRules[0]) || null
       : null;
 
+    const allowedTabsForRule = chosenRule ? getEffectiveSpreadsheetTabs(chosenRule) : [];
+
     if (dryRun) {
+      const tabsDesc =
+        allowedTabsForRule.length > 0 ? ` / Tabs: ${allowedTabsForRule.join(', ')}` : ' / Tất cả tab';
       const targetLabel = chosenRule
-        ? `${chosenRule.spreadsheetName}${chosenRule.sheetTitle ? ` / Tab ${chosenRule.sheetTitle}` : ''} (${chosenRule.access})`
+        ? `${chosenRule.spreadsheetName}${tabsDesc} (${chosenRule.access})`
         : `Google Sheets (${shConn.accountLabel})`;
       return `[Mô phỏng] Thực thi ${toolKey} trên ${targetLabel} với tham số ${JSON.stringify(args)}.`;
     }
@@ -186,7 +192,6 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
 
     let spreadsheetId = chosenRule?.spreadsheetId || '';
     let spreadsheetName = chosenRule?.spreadsheetName || shConn.accountLabel;
-    let sheetTab = chosenRule?.sheetTitle || '';
 
     // When mode is 'all', match spreadsheet by name first if query mentions a filename, else list recent spreadsheets
     if (!spreadsheetId && !strictSelected) {
@@ -215,7 +220,6 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       spreadsheetId = picked?.id || '';
       spreadsheetName = picked?.name || spreadsheetName;
 
-      // If caller asked to list spreadsheets, return the real list right away alongside first sheet preview
       if (
         toolKey === 'sheets_read_rows' &&
         allSheets.length > 0 &&
@@ -232,21 +236,42 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       return 'Không tìm thấy file Google Sheets hợp lệ nào để thao tác.';
     }
 
-    // Resolve first tab name if sheetTab not specified
-    if (!sheetTab) {
-      const metaRes = await fetchWithGoogleAutoRefresh(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
-        { method: 'GET' },
-        shConn.id,
-        tokens
-      );
-      if (metaRes.ok) {
-        const metaJson = await metaRes.json().catch(() => ({}));
-        sheetTab = metaJson?.sheets?.[0]?.properties?.title || 'Sheet1';
-      } else {
-        sheetTab = 'Sheet1';
-      }
+    // Resolve actual spreadsheet tabs, then intersect strictly with allowedTabsForRule when restricted
+    let actualTabs: string[] = [];
+    const metaRes = await fetchWithGoogleAutoRefresh(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
+      { method: 'GET' },
+      shConn.id,
+      tokens
+    );
+    if (metaRes.ok) {
+      const metaJson = await metaRes.json().catch(() => ({}));
+      actualTabs = Array.isArray(metaJson?.sheets)
+        ? metaJson.sheets
+            .map((s: { properties?: { title?: string } }) => s?.properties?.title)
+            .filter((t: unknown): t is string => typeof t === 'string' && t.length > 0)
+        : [];
     }
+
+    const candidateTabs =
+      allowedTabsForRule.length > 0
+        ? allowedTabsForRule
+        : actualTabs.length > 0
+          ? actualTabs
+          : ['Sheet1'];
+
+    // Pick best matching tab if query matches a tab title
+    const tabMatchedByQuery = normQuery
+      ? candidateTabs.find(
+          (t) =>
+            normalizeText(t).includes(normQuery) ||
+            normQuery
+              .split(/\s+/)
+              .filter((w) => w.length >= 2)
+              .some((w) => normalizeText(t).includes(w))
+        )
+      : undefined;
+    const sheetTab = tabMatchedByQuery || candidateTabs[0] || 'Sheet1';
 
     if (toolKey === 'sheets_append_order') {
       const row = [
@@ -275,9 +300,49 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
         : `Google Sheets từ chối ghi dòng vào "${spreadsheetName}" (HTTP ${appRes.status}).`;
     }
 
+    // Multi-tab batchGet for sheets_read_rows when multiple tabs are permitted & no single tab exclusively matched
+    if (toolKey === 'sheets_read_rows' && !tabMatchedByQuery && candidateTabs.length > 1) {
+      const tabsToFetch = candidateTabs.slice(0, 4);
+      const rangesQuery = tabsToFetch
+        .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:Z45`)}`)
+        .join('&');
+      const batchRes = await fetchWithGoogleAutoRefresh(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${rangesQuery}`,
+        { method: 'GET' },
+        shConn.id,
+        tokens
+      );
+      if (batchRes.ok) {
+        const batchJson = await batchRes.json().catch(() => ({}));
+        const valueRanges: Array<{ range?: string; values?: string[][] }> = Array.isArray(
+          batchJson.valueRanges
+        )
+          ? batchJson.valueRanges
+          : [];
+        const sections = valueRanges
+          .map((vr, idx) => {
+            const tabLabel = tabsToFetch[idx] || vr.range || `Tab ${idx + 1}`;
+            const vRows = (vr.values || []).filter((r) =>
+              r.some((c) => String(c).trim().length > 0)
+            );
+            const matched = normQuery
+              ? vRows.filter((r) => normalizeText(r.join(' ')).includes(normQuery))
+              : [];
+            const shown = (matched.length > 0 ? matched : vRows).slice(0, 15);
+            if (shown.length === 0) return `--- Tab "${tabLabel}": (Trống) ---`;
+            return `--- Tab "${tabLabel}" ---\n${shown.map((r) => r.join(' | ')).join('\n')}`;
+          })
+          .join('\n\n');
+        return `Bảng tính "${spreadsheetName}" (Các tab được phép: ${candidateTabs.join(', ')}):\n${sections}`.slice(
+          0,
+          3000
+        );
+      }
+    }
+
     // Read rows for read_rows, summarize_metrics, or update_row_status
     const readRes = await fetchWithGoogleAutoRefresh(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${sheetTab}!A1:Z200`)}`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetTab.replace(/'/g, "''")}'!A1:Z200`)}`,
       { method: 'GET' },
       shConn.id,
       tokens

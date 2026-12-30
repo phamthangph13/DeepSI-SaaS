@@ -30,6 +30,7 @@ import {
   type TemplateScopePayload,
 } from '@/components/workspace/TemplateScopeModal';
 import { AgenticWorkflowSimulator } from '@/components/workspace/AgenticWorkflowSimulator';
+import { PixelLiveMonitorOffice } from '@/components/workspace/PixelLiveMonitorOffice';
 import type {
   AgentWorkflowTemplate,
   DynamicAgentRole,
@@ -40,7 +41,7 @@ import type { PendingApprovalDoc } from '@/lib/approvals';
 
 export default function WorkspaceRunTemplatesPage() {
   const { user } = useWorkspace();
-  const [activeTab, setActiveTab] = useState<'templates' | 'simulator' | 'approvals'>('templates');
+  const [activeTab, setActiveTab] = useState<'templates' | 'monitor' | 'simulator' | 'approvals'>('templates');
   const [scopeEditingTpl, setScopeEditingTpl] = useState<AgentWorkflowTemplate | null>(null);
   const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
   const [agents, setAgents] = useState<DynamicAgentRole[]>([]);
@@ -290,6 +291,18 @@ export default function WorkspaceRunTemplatesPage() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('monitor')}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'monitor'
+              ? 'bg-[#0284C7] text-white'
+              : 'text-[#475569] hover:text-[#0F172A]'
+          }`}
+        >
+          <span className="h-2 w-2 rounded-full bg-[#22C55E]" />
+          <span>Giám sát Thực tế (Pixel)</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('simulator')}
           className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
             activeTab === 'simulator'
@@ -331,7 +344,9 @@ export default function WorkspaceRunTemplatesPage() {
         </div>
       )}
 
-      {activeTab === 'simulator' ? (
+      {activeTab === 'monitor' ? (
+        <PixelLiveMonitorOffice templates={templates} connections={connections} />
+      ) : activeTab === 'simulator' ? (
         <AgenticWorkflowSimulator templates={templates} connections={connections} />
       ) : activeTab === 'approvals' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

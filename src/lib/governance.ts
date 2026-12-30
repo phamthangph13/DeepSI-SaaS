@@ -70,8 +70,19 @@ export interface WorkflowAgentNodeConfig {
 export interface AllowedSpreadsheetRule {
   spreadsheetId: string;
   spreadsheetName: string;
+  sheetTitles?: string[];
   sheetTitle?: string;
   access: 'read' | 'read-write';
+}
+
+export function getEffectiveSpreadsheetTabs(rule: AllowedSpreadsheetRule): string[] {
+  if (Array.isArray(rule.sheetTitles) && rule.sheetTitles.length > 0) {
+    return Array.from(new Set(rule.sheetTitles.map((t) => t.trim()).filter(Boolean)));
+  }
+  if (typeof rule.sheetTitle === 'string' && rule.sheetTitle.trim()) {
+    return [rule.sheetTitle.trim()];
+  }
+  return [];
 }
 
 export interface AllowedDriveResourceRule {

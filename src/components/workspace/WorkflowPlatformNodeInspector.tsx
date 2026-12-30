@@ -21,6 +21,7 @@ import type { PlatformConnection, WorkflowNode } from '@/lib/cmsStore';
 import type { KnowledgeDoc } from '@/lib/saasStore';
 import {
   detectPlatformFamily,
+  getEffectiveSpreadsheetTabs,
   type AllowedDriveResourceRule,
   type AllowedSpreadsheetRule,
   type WorkflowPlatformNodeConfig,
@@ -96,6 +97,7 @@ export function WorkflowPlatformNodeInspector({
   const [sheetSearch, setSheetSearch] = useState('');
   const [tabsBySpreadsheet, setTabsBySpreadsheet] = useState<Record<string, string[]>>({});
   const [loadingTabsFor, setLoadingTabsFor] = useState<string | null>(null);
+  const [manualTabBySheet, setManualTabBySheet] = useState<Record<string, string>>({});
 
   const [loadingDrive, setLoadingDrive] = useState(false);
   const [driveError, setDriveError] = useState('');
@@ -202,6 +204,21 @@ export function WorkflowPlatformNodeInspector({
             ...prev,
             [data.activeSpreadsheetId]: data.sheetTabs,
           }));
+        }
+        // Also preload tabs for all currently selected spreadsheets
+        const alreadySelected = (node.platformConfig?.allowedSpreadsheets || []).map(
+          (r) => r.spreadsheetId
+        );
+        for (const sid of alreadySelected) {
+          if (!active || sid === data.activeSpreadsheetId) continue;
+          const tRes = await fetch(
+            `/api/workspace/platforms/${encodeURIComponent(connection.id)}/live?view=sheets&spreadsheetId=${encodeURIComponent(sid)}`
+          );
+          if (!active) return;
+          const tData = await tRes.json().catch(() => ({}));
+          if (Array.isArray(tData.sheetTabs)) {
+            setTabsBySpreadsheet((prev) => ({ ...prev, [sid]: tData.sheetTabs }));
+          }
         }
       } else if (tab === 'drive' && driveFiles.length === 0) {
         const res = await fetch(
@@ -450,10 +467,25 @@ export function WorkflowPlatformNodeInspector({
                 </p>
                 {allowedSpreadsheets.map((rule) => {
                   const knownTabs = tabsBySpreadsheet[rule.spreadsheetId] || [];
+                  const selectedTabs = getEffectiveSpreadsheetTabs(rule);
+                  const allVisibleTabs = Array.from(new Set([...knownTabs, ...selectedTabs]));
+                  const isAllTabs = selectedTabs.length === 0;
+                  const manualTabVal = manualTabBySheet[rule.spreadsheetId] || '';
+
+                  const toggleTabForRule = (tabName: string) => {
+                    const nextTabs = selectedTabs.includes(tabName)
+                      ? selectedTabs.filter((t) => t !== tabName)
+                      : [...selectedTabs, tabName];
+                    updateSpreadsheetRule(rule.spreadsheetId, {
+                      sheetTitles: nextTabs.length > 0 ? nextTabs : undefined,
+                      sheetTitle: nextTabs[0] || undefined,
+                    });
+                  };
+
                   return (
                     <div
                       key={rule.spreadsheetId}
-                      className="rounded-lg border border-[#0284C7] bg-[#EFF6FF] p-2.5 space-y-2"
+                      className="rounded-lg border border-[#0284C7] bg-[#EFF6FF] p-2.5 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -480,68 +512,137 @@ export function WorkflowPlatformNodeInspector({
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[10px] font-semibold text-[#475569] mb-0.5">
-                            Quyền can thiệp
-                          </label>
-                          <select
-                            value={rule.access}
-                            onChange={(e) =>
-                              updateSpreadsheetRule(rule.spreadsheetId, {
-                                access: e.target.value === 'read-write' ? 'read-write' : 'read',
-                              })
-                            }
-                            className="w-full rounded border border-[#BAE6FD] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
-                          >
-                            <option value="read">Chỉ đọc (An toàn)</option>
-                            <option value="read-write">Đọc &amp; Ghi dòng</option>
-                          </select>
-                        </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-[#475569] mb-0.5">
+                          Quyền can thiệp
+                        </label>
+                        <select
+                          value={rule.access}
+                          onChange={(e) =>
+                            updateSpreadsheetRule(rule.spreadsheetId, {
+                              access: e.target.value === 'read-write' ? 'read-write' : 'read',
+                            })
+                          }
+                          className="w-full rounded border border-[#BAE6FD] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                        >
+                          <option value="read">Chỉ đọc (An toàn)</option>
+                          <option value="read-write">Đọc &amp; Ghi dòng</option>
+                        </select>
+                      </div>
 
-                        <div>
-                          <div className="flex items-center justify-between mb-0.5">
-                            <label className="text-[10px] font-semibold text-[#475569]">
-                              Tab mục tiêu
-                            </label>
+                      {/* Multi-Tab Picker */}
+                      <div className="space-y-1.5 pt-1 border-t border-[#BAE6FD]">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-[#0369A1]">
+                            Tab được phép ({isAllTabs ? 'Tất cả tab' : `${selectedTabs.length} tab`})
+                          </span>
+                          <div className="flex items-center gap-2 text-[10px]">
+                            {knownTabs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSpreadsheetRule(rule.spreadsheetId, {
+                                    sheetTitles:
+                                      selectedTabs.length === knownTabs.length
+                                        ? undefined
+                                        : [...knownTabs],
+                                    sheetTitle:
+                                      selectedTabs.length === knownTabs.length
+                                        ? undefined
+                                        : knownTabs[0],
+                                  })
+                                }
+                                className="font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                              >
+                                {selectedTabs.length === knownTabs.length ? 'Bỏ chọn' : 'Chọn hết'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => fetchTabsForSpreadsheet(rule.spreadsheetId)}
-                              className="text-[9px] font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                              className="font-semibold text-[#0284C7] hover:underline cursor-pointer"
                             >
                               {loadingTabsFor === rule.spreadsheetId ? 'Đang tải...' : 'Tải tab'}
                             </button>
                           </div>
-                          {knownTabs.length > 0 ? (
-                            <select
-                              value={rule.sheetTitle || ''}
-                              onChange={(e) =>
-                                updateSpreadsheetRule(rule.spreadsheetId, {
-                                  sheetTitle: e.target.value || undefined,
-                                })
+                        </div>
+
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSpreadsheetRule(rule.spreadsheetId, {
+                                sheetTitles: undefined,
+                                sheetTitle: undefined,
+                              })
+                            }
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                              isAllTabs
+                                ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                                : 'bg-white text-[#475569] border-[#CBD5E1] hover:border-[#0284C7]'
+                            }`}
+                          >
+                            {isAllTabs ? '✓ ' : ''}Tất cả tab
+                          </button>
+
+                          {allVisibleTabs.map((tabName) => {
+                            const active = selectedTabs.includes(tabName);
+                            return (
+                              <button
+                                key={tabName}
+                                type="button"
+                                onClick={() => toggleTabForRule(tabName)}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold cursor-pointer max-w-[160px] truncate ${
+                                  active
+                                    ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                                    : 'bg-white text-[#0F172A] border-[#BAE6FD] hover:border-[#0284C7]'
+                                }`}
+                                title={tabName}
+                              >
+                                {active ? '✓ ' : '+ '}
+                                {tabName}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex gap-1 pt-0.5">
+                          <input
+                            type="text"
+                            value={manualTabVal}
+                            onChange={(e) =>
+                              setManualTabBySheet((prev) => ({
+                                ...prev,
+                                [rule.spreadsheetId]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && manualTabVal.trim()) {
+                                e.preventDefault();
+                                toggleTabForRule(manualTabVal.trim());
+                                setManualTabBySheet((prev) => ({
+                                  ...prev,
+                                  [rule.spreadsheetId]: '',
+                                }));
                               }
-                              className="w-full rounded border border-[#BAE6FD] bg-white px-2 py-1 text-[11px] text-[#0F172A]"
-                            >
-                              <option value="">Tab đầu ({knownTabs[0]})</option>
-                              {knownTabs.map((t) => (
-                                <option key={t} value={t}>
-                                  {t}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              type="text"
-                              value={rule.sheetTitle || ''}
-                              onChange={(e) =>
-                                updateSpreadsheetRule(rule.spreadsheetId, {
-                                  sheetTitle: e.target.value || undefined,
-                                })
-                              }
-                              placeholder="Mặc định tab đầu"
-                              className="w-full rounded border border-[#BAE6FD] bg-white px-2 py-1 text-[11px] text-[#0F172A]"
-                            />
-                          )}
+                            }}
+                            placeholder="Hoặc gõ thêm tên tab..."
+                            className="flex-1 rounded border border-[#BAE6FD] bg-white px-2 py-1 text-[10px] text-[#0F172A]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!manualTabVal.trim()) return;
+                              toggleTabForRule(manualTabVal.trim());
+                              setManualTabBySheet((prev) => ({
+                                ...prev,
+                                [rule.spreadsheetId]: '',
+                              }));
+                            }}
+                            className="rounded border border-[#0284C7] bg-white px-2 py-1 text-[10px] font-bold text-[#0369A1] cursor-pointer"
+                          >
+                            + Tab
+                          </button>
                         </div>
                       </div>
                     </div>
