@@ -9,6 +9,7 @@ import {
   buildDefaultChannelPermissions,
   buildDefaultDataPolicy,
   computeNextRunAt,
+  getNodeOverrideLabels,
   type AgentPolicyDoc,
   type AgentScheduledTask,
   type ApprovalMode,
@@ -700,7 +701,8 @@ export async function getAgentPolicy(
   const clean = stripMongoId(stored);
   const mergedChannelAccess: AgentPolicyDoc['channelAccess'] = { ...(clean.channelAccess || {}) };
   for (const cid of assignedConnIds) {
-    if (!mergedChannelAccess[cid] || mergedChannelAccess[cid] === 'none') {
+    // Only default to 'reply' if the user has NOT explicitly set a policy for this channel (preserve explicit 'none'!)
+    if (!(cid in mergedChannelAccess)) {
       mergedChannelAccess[cid] = 'reply';
     }
   }
@@ -1101,6 +1103,36 @@ export async function findActiveTemplateForConnection(
     .limit(1)
     .toArray();
   return docs[0] ? stripMongoId(docs[0]) : null;
+}
+
+export interface AgentTemplateUsageSummary {
+  id: string;
+  name: string;
+  isRunning: boolean;
+  operatingSchedule: OperatingSchedule;
+  targetConnectionIds: string[];
+  overrideLabels: string[];
+}
+
+export async function listTemplatesUsingAgent(
+  userId: string,
+  agentId: string
+): Promise<AgentTemplateUsageSummary[]> {
+  const templates = await listUserWorkflowTemplates(userId);
+  const out: AgentTemplateUsageSummary[] = [];
+  for (const tpl of templates) {
+    const node = tpl.nodes.find((n) => n.kind === 'agent' && n.refId === agentId);
+    if (!node) continue;
+    out.push({
+      id: tpl.id,
+      name: tpl.name,
+      isRunning: Boolean(tpl.isRunning),
+      operatingSchedule: tpl.operatingSchedule || '24-7',
+      targetConnectionIds: tpl.targetConnectionIds || [],
+      overrideLabels: getNodeOverrideLabels(node.nodeConfig),
+    });
+  }
+  return out;
 }
 
 // ======================== PRICING CONFIG CMS (NO SILENT INSERT) ========================

@@ -43,6 +43,11 @@ export function TemplateScopeModal({
     initialScope.operatingSchedule
   );
 
+  const sopDocsOnly = useMemo(
+    () => knowledgeDocs.filter((d) => d.kind !== 'agent-custom'),
+    [knowledgeDocs]
+  );
+
   const activeConnections = useMemo(
     () => connections.filter((c) => c.status === 'connected'),
     [connections]
@@ -265,15 +270,15 @@ export function TemplateScopeModal({
 
             {docScopeMode === 'selected' && (
               <div className="rounded-lg border border-[#E2E8F0] divide-y divide-[#E2E8F0] max-h-48 overflow-y-auto">
-                {knowledgeDocs.length === 0 ? (
+                {sopDocsOnly.length === 0 ? (
                   <p className="p-3 text-xs text-[#64748B]">
-                    Kho tài liệu đang trống.{' '}
+                    Kho tài liệu SOP đang trống.{' '}
                     <Link href="/workspace/du-lieu" className="text-[#0284C7] font-semibold underline">
                       Tải tài liệu SOP →
                     </Link>
                   </p>
                 ) : (
-                  knowledgeDocs.map((doc) => {
+                  sopDocsOnly.map((doc) => {
                     const checked = allowedDocIds.includes(doc.id);
                     return (
                       <label

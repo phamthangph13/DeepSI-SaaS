@@ -27,12 +27,34 @@ export async function POST(request: Request) {
       listUserConnections(auth.user.id),
     ]);
 
-    const template = templateId ? templates.find((t) => t.id === templateId) || null : null;
-    const connection = connectionId
-      ? connections.find((c) => c.id === connectionId) || null
-      : template?.targetConnectionIds?.[0]
+    // Smart template selection: explicit templateId > running template containing agentId > any template containing agentId
+    const template =
+      (templateId ? templates.find((t) => t.id === templateId) : null) ||
+      (agentId
+        ? templates.find(
+            (t) => t.isRunning && t.nodes.some((n) => n.kind === 'agent' && n.refId === agentId)
+          ) ||
+          templates.find((t) => t.nodes.some((n) => n.kind === 'agent' && n.refId === agentId)) ||
+          null
+        : null);
+
+    // Smart connection selection: explicit connectionId > first connection wired to template > first connected Facebook/Zalo/Telegram channel > first connection
+    const wiredConnIds = template
+      ? template.nodes
+          .filter((n) => n.kind === 'platform')
+          .map((n) => n.refId)
+      : [];
+    const connection =
+      (connectionId ? connections.find((c) => c.id === connectionId) : null) ||
+      (template?.targetConnectionIds?.[0]
         ? connections.find((c) => c.id === template.targetConnectionIds![0]) || null
-        : connections[0] || null;
+        : null) ||
+      (wiredConnIds.length > 0
+        ? connections.find((c) => wiredConnIds.includes(c.id)) || null
+        : null) ||
+      connections.find((c) => c.status === 'connected' && /facebook|zalo|instagram|telegram/i.test(c.platformName)) ||
+      connections[0] ||
+      null;
 
     const result = await runAgenticWorkflow({
       user: auth.user,

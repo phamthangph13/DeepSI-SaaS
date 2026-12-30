@@ -53,18 +53,64 @@ export interface ChannelDocOverride {
 }
 
 export interface WorkflowAgentNodeConfig {
+  profileMode?: 'inherit' | 'custom';
   useDefaultProfile?: boolean;
   customProfileDocIds?: string[];
   docAccessMode?: 'inherit' | 'custom';
   allowedDocIds?: string[];
   deniedDocIds?: string[];
+  toolsMode?: 'inherit' | 'custom';
   enabledToolKeys?: string[];
   toolExecutionModes?: Record<string, ToolExecutionMode>;
   toolAssetBindings?: Record<string, string[]>;
+  channelsMode?: 'inherit' | 'custom';
   allowedConnectionIds?: string[];
   deniedConnectionIds?: string[];
   autonomyMode?: 'inherit' | AgentAutonomyMode;
   extraInstruction?: string;
+}
+
+export function getNodeOverrideLabels(cfg?: WorkflowAgentNodeConfig | null): string[] {
+  if (!cfg) return [];
+  const labels: string[] = [];
+  if (
+    cfg.profileMode === 'custom' ||
+    typeof cfg.useDefaultProfile === 'boolean' ||
+    (Array.isArray(cfg.customProfileDocIds) && cfg.customProfileDocIds.length > 0) ||
+    Boolean(cfg.extraInstruction?.trim())
+  ) {
+    labels.push('Hồ sơ .md');
+  }
+  if (
+    cfg.docAccessMode === 'custom' ||
+    (Array.isArray(cfg.deniedDocIds) && cfg.deniedDocIds.length > 0)
+  ) {
+    labels.push('SOP');
+  }
+  if (
+    cfg.toolsMode === 'custom' ||
+    (Array.isArray(cfg.enabledToolKeys) && cfg.enabledToolKeys.length > 0) ||
+    (cfg.toolExecutionModes && Object.keys(cfg.toolExecutionModes).length > 0)
+  ) {
+    labels.push('Tools');
+  }
+  if (
+    cfg.channelsMode === 'custom' ||
+    (Array.isArray(cfg.allowedConnectionIds) && cfg.allowedConnectionIds.length > 0) ||
+    (Array.isArray(cfg.deniedConnectionIds) && cfg.deniedConnectionIds.length > 0)
+  ) {
+    labels.push('Kênh');
+  }
+  if (cfg.autonomyMode && cfg.autonomyMode !== 'inherit') {
+    labels.push(
+      cfg.autonomyMode === 'draft-only'
+        ? 'Chỉ nháp'
+        : cfg.autonomyMode === 'confirm-risky'
+          ? 'Hỏi duyệt'
+          : 'Tự chạy'
+    );
+  }
+  return labels;
 }
 
 export interface AllowedSpreadsheetRule {
@@ -218,10 +264,13 @@ export function resolveEffectiveDocs(input: {
   const permittedDocs = pool.filter((d) => !denySet.has(d.id));
   const deniedDocs = activeKnowledge.filter((d) => denySet.has(d.id));
 
-  const customIds =
-    input.nodeConfig?.customProfileDocIds && input.nodeConfig.customProfileDocIds.length > 0
-      ? input.nodeConfig.customProfileDocIds
-      : input.agentPolicy?.customProfileDocIds || [];
+  const hasCustomProfileOverride =
+    input.nodeConfig?.profileMode === 'custom' ||
+    (Array.isArray(input.nodeConfig?.customProfileDocIds) &&
+      input.nodeConfig!.customProfileDocIds!.length > 0);
+  const customIds = hasCustomProfileOverride
+    ? input.nodeConfig?.customProfileDocIds || []
+    : input.agentPolicy?.customProfileDocIds || [];
   const customMap = new Map(allCustomDocs.map((d) => [d.id, d]));
   const customProfileDocs = customIds
     .map((id) => customMap.get(id))

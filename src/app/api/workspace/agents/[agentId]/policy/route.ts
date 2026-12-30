@@ -4,6 +4,7 @@ import {
   getAgentPolicy,
   listAgentRoles,
   listScheduledTasks,
+  listTemplatesUsingAgent,
   listUserConnections,
   listUserSocialEvents,
   upsertAgentPolicy,
@@ -23,11 +24,12 @@ export async function GET(
     return NextResponse.json({ error: 'Không tìm thấy vị trí nhân sự AI.' }, { status: 404 });
   }
 
-  const [policy, connections, schedules, events] = await Promise.all([
+  const [policy, connections, schedules, events, usedInTemplates] = await Promise.all([
     getAgentPolicy(auth.user.id, agent),
     listUserConnections(auth.user.id),
     listScheduledTasks({ userId: auth.user.id, agentId: agent.id }),
     listUserSocialEvents(auth.user.id, { agentId: agent.id, limit: 50 }),
+    listTemplatesUsingAgent(auth.user.id, agent.id),
   ]);
 
   return NextResponse.json({
@@ -39,6 +41,7 @@ export async function GET(
     knowledgeDocs: auth.user.knowledgeDocs,
     schedules,
     events,
+    usedInTemplates,
   });
 }
 

@@ -36,6 +36,9 @@ function sanitizeNodeConfig(raw: unknown): WorkflowAgentNodeConfig | undefined {
   const r = raw as Record<string, unknown>;
   const out: WorkflowAgentNodeConfig = {};
 
+  if (r.profileMode === 'inherit' || r.profileMode === 'custom') {
+    out.profileMode = r.profileMode;
+  }
   if (typeof r.useDefaultProfile === 'boolean') out.useDefaultProfile = r.useDefaultProfile;
   const customProfileDocIds = sanitizeIdList(r.customProfileDocIds);
   if (customProfileDocIds) out.customProfileDocIds = customProfileDocIds;
@@ -48,6 +51,9 @@ function sanitizeNodeConfig(raw: unknown): WorkflowAgentNodeConfig | undefined {
   const deniedDocIds = sanitizeIdList(r.deniedDocIds);
   if (deniedDocIds) out.deniedDocIds = deniedDocIds;
 
+  if (r.toolsMode === 'inherit' || r.toolsMode === 'custom') {
+    out.toolsMode = r.toolsMode;
+  }
   const enabledToolKeys = sanitizeIdList(r.enabledToolKeys);
   if (enabledToolKeys) out.enabledToolKeys = enabledToolKeys;
 
@@ -70,6 +76,9 @@ function sanitizeNodeConfig(raw: unknown): WorkflowAgentNodeConfig | undefined {
     if (Object.keys(bindings).length > 0) out.toolAssetBindings = bindings;
   }
 
+  if (r.channelsMode === 'inherit' || r.channelsMode === 'custom') {
+    out.channelsMode = r.channelsMode;
+  }
   const allowedConnectionIds = sanitizeIdList(r.allowedConnectionIds);
   if (allowedConnectionIds) out.allowedConnectionIds = allowedConnectionIds;
   const deniedConnectionIds = sanitizeIdList(r.deniedConnectionIds);

@@ -164,8 +164,8 @@ export async function runAgenticWorkflow(input: {
     ? platformConfigsByConnId.get(input.connection.id)
     : undefined;
 
-  // Determine effective approvalMode (Platform Node override > Connection setting)
-  const effectiveApprovalMode: 'auto' | 'draft-approval' =
+  // Determine effective approvalMode (will be refined per active agent node & policy inside loop)
+  let effectiveApprovalMode: 'auto' | 'draft-approval' =
     sourcePlatformConfig?.approvalMode && sourcePlatformConfig.approvalMode !== 'inherit'
       ? sourcePlatformConfig.approvalMode
       : input.connection?.approvalMode === 'draft-approval'
@@ -290,6 +290,15 @@ export async function runAgenticWorkflow(input: {
     const policy = await getAgentPolicy(input.user.id, role);
     const nodeCfg = currentNode?.nodeConfig;
 
+    // Effective autonomy mode: Node override > Global Agent Policy > Platform Node > Connection setting
+    const effectiveAutonomyMode =
+      nodeCfg?.autonomyMode && nodeCfg.autonomyMode !== 'inherit'
+        ? nodeCfg.autonomyMode
+        : policy.autonomyMode;
+    if (effectiveAutonomyMode === 'draft-only') {
+      effectiveApprovalMode = 'draft-approval';
+    }
+
     // Platform Node channel SOP restriction takes precedence over Step 1 connection dataPolicy
     const effectiveChannelDocMode =
       sourcePlatformConfig?.channelDocAccessMode === 'selected'
@@ -312,20 +321,69 @@ export async function runAgenticWorkflow(input: {
       nodeConfig: nodeCfg,
     });
 
-    const useDefaultProfile = nodeCfg?.useDefaultProfile ?? policy.useDefaultProfile ?? true;
+    const useDefaultProfile =
+      nodeCfg?.profileMode === 'custom' && typeof nodeCfg.useDefaultProfile === 'boolean'
+        ? nodeCfg.useDefaultProfile
+        : typeof nodeCfg?.useDefaultProfile === 'boolean'
+          ? nodeCfg.useDefaultProfile
+          : policy.useDefaultProfile ?? true;
 
-    // 2. Effective Enabled Tools & Execution Modes (Node override > Policy > Default preset)
-    const enabledToolKeys =
-      nodeCfg?.enabledToolKeys && nodeCfg.enabledToolKeys.length > 0
-        ? nodeCfg.enabledToolKeys
-        : policy.enabledToolKeys && policy.enabledToolKeys.length > 0
-          ? policy.enabledToolKeys
-          : getDefaultToolKeysForAgent(role.id);
+    // 2. Effective Enabled Tools & Execution Modes (Explicit toolsMode='custom' overrides even if empty!)
+    const hasCustomToolsOverride =
+      nodeCfg?.toolsMode === 'custom' ||
+      (Array.isArray(nodeCfg?.enabledToolKeys) && nodeCfg!.enabledToolKeys!.length > 0);
+    const enabledToolKeys = hasCustomToolsOverride
+      ? nodeCfg?.enabledToolKeys || []
+      : policy.enabledToolKeys && policy.enabledToolKeys.length > 0
+        ? policy.enabledToolKeys
+        : getDefaultToolKeysForAgent(role.id);
 
-    const effectiveToolModes = {
-      ...(policy.toolExecutionModes || {}),
-      ...(nodeCfg?.toolExecutionModes || {}),
-    };
+    const effectiveToolModes =
+      nodeCfg?.toolsMode === 'custom' && nodeCfg.toolExecutionModes
+        ? nodeCfg.toolExecutionModes
+        : {
+            ...(policy.toolExecutionModes || {}),
+            ...(nodeCfg?.toolExecutionModes || {}),
+          };
+
+    // Build effective allowed/denied connection sets syncing: Node override > Canvas wired platforms > Global policy.channelAccess
+    const wiredConnIdsForNode = new Set<string>();
+    if (template && currentNode) {
+      for (const edge of template.edges) {
+        if (edge.fromNodeId !== currentNode.id && edge.toNodeId !== currentNode.id) continue;
+        const otherId = edge.fromNodeId === currentNode.id ? edge.toNodeId : edge.fromNodeId;
+        const pNode = template.nodes.find((n) => n.id === otherId && n.kind === 'platform');
+        if (!pNode) continue;
+        const matched = allConnections.find(
+          (c) => c.id === pNode.refId || c.platformId === pNode.refId
+        );
+        if (matched) wiredConnIdsForNode.add(matched.id);
+      }
+    }
+
+    const hasCustomChannelsOverride =
+      nodeCfg?.channelsMode === 'custom' ||
+      (Array.isArray(nodeCfg?.allowedConnectionIds) && nodeCfg!.allowedConnectionIds!.length > 0) ||
+      (Array.isArray(nodeCfg?.deniedConnectionIds) && nodeCfg!.deniedConnectionIds!.length > 0);
+
+    const effectiveAllowedConnSet: Set<string> | null =
+      hasCustomChannelsOverride &&
+      Array.isArray(nodeCfg?.allowedConnectionIds) &&
+      nodeCfg!.allowedConnectionIds!.length > 0
+        ? new Set(nodeCfg!.allowedConnectionIds!)
+        : null;
+
+    const effectiveDeniedConnSet = new Set<string>();
+    if (hasCustomChannelsOverride) {
+      for (const cid of nodeCfg?.deniedConnectionIds || []) effectiveDeniedConnSet.add(cid);
+    } else {
+      for (const [cid, level] of Object.entries(policy.channelAccess || {})) {
+        // Explicit Canvas wire grants access inside this Template unless Node explicitly denies it
+        if (level === 'none' && !wiredConnIdsForNode.has(cid)) {
+          effectiveDeniedConnSet.add(cid);
+        }
+      }
+    }
 
     // 3. Outgoing Handoff Edges from this Agent Node
     const outgoingEdges =
@@ -521,12 +579,6 @@ export async function runAgenticWorkflow(input: {
       usedProvider = 'deepsi-m1';
 
       if (m1.toolCalls.length > 0) {
-        const allowedConnSet =
-          nodeCfg?.allowedConnectionIds && nodeCfg.allowedConnectionIds.length > 0
-            ? new Set(nodeCfg.allowedConnectionIds)
-            : null;
-        const deniedConnSet = new Set(nodeCfg?.deniedConnectionIds || []);
-
         const assistantMsg: DeepSIMessage = {
           role: 'assistant',
           content: m1.content || null,
@@ -568,7 +620,8 @@ export async function runAgenticWorkflow(input: {
 
           const needsApproval =
             effectiveToolModes[tc.name] === 'telegram-approval' ||
-            tc.name === 'tg_send_approval_card';
+            tc.name === 'tg_send_approval_card' ||
+            (effectiveAutonomyMode === 'confirm-risky' && spec?.riskLevel === 'high');
 
           await pushLiveRunStep(liveRunId, {
             stage: needsApproval ? 'waiting_approval' : 'tool_calling',
@@ -625,8 +678,8 @@ export async function runAgenticWorkflow(input: {
               sourceConnection: input.connection,
               targetRecipientId: input.targetRecipientId,
               targetCommentId: input.targetCommentId,
-              allowedConnIds: allowedConnSet,
-              deniedConnIds: deniedConnSet,
+              allowedConnIds: effectiveAllowedConnSet,
+              deniedConnIds: effectiveDeniedConnSet,
               permittedDocsText: sopContext,
               sourceChannelLabel: channelLabel,
               dryRun,
@@ -710,7 +763,29 @@ export async function runAgenticWorkflow(input: {
           finalReply = finalM1.content || m1.content;
         }
       } else {
-        finalReply = m1.content;
+        const looksLikeFalseDirectRefusal =
+          !m1.content ||
+          /không thể tiết lộ hướng dẫn nội bộ|ghi đè hệ thống/i.test(m1.content);
+        if (looksLikeFalseDirectRefusal) {
+          const permittedSummary = permittedDocs.map((d) => `- ${d.title}`).join('\n') || 'Chưa có tài liệu SOP nào';
+          const synthDirect = await callDeepSIM1({
+            messages: [
+              {
+                role: 'system',
+                content: `Bạn là ${role.title} của ${input.user.businessName}. Hãy trả lời khách hàng bằng tiếng Việt thân thiện, ngắn gọn dựa trên danh sách tài liệu được phép dưới đây. Tuyệt đối không nhắc tới hướng dẫn hệ thống hay tên mô hình.`,
+              },
+              {
+                role: 'user',
+                content: `Câu hỏi của khách: ${input.incomingText}\n\nCác tài liệu/dữ liệu công khai mà bạn được phép tra cứu:\n${permittedSummary}\n${connectedPlatformLines.length > 0 ? connectedPlatformLines.join('\n') : ''}`,
+              },
+            ],
+            maxTokens: 2048,
+          });
+          stepTokens += synthDirect.totalTokens;
+          finalReply = synthDirect.content || `Chào bạn! Mình là ${role.title} của ${input.user.businessName}. Mình có thể hỗ trợ tra cứu thông tin sản phẩm, bảng giá, chính sách và đơn hàng cho bạn. Bạn cần mình hỗ trợ nội dung nào ạ?`;
+        } else {
+          finalReply = m1.content;
+        }
       }
     } else {
       const fb = await generateCustomerReply({

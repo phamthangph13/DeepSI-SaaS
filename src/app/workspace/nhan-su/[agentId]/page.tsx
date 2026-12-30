@@ -43,6 +43,7 @@ import type {
 import {
   CHANNEL_ACCESS_LABELS,
   SCHEDULED_TASK_TYPE_LABELS,
+  detectPlatformFamily,
   type AgentAutonomyMode,
   type AgentChannelAccessLevel,
   type AgentPolicyDoc,
@@ -50,9 +51,10 @@ import {
   type ScheduleFrequency,
   type ScheduledTaskType,
 } from '@/lib/governance';
+import type { AgentTemplateUsageSummary } from '@/lib/cmsStore';
 import type { KnowledgeDoc } from '@/lib/saasStore';
 
-type TabKey = 'guardrails' | 'access' | 'tools' | 'schedules' | 'logs';
+type TabKey = 'profile' | 'rules' | 'access' | 'tools' | 'schedules' | 'logs';
 
 const DAY_LABELS = [
   { val: 1, label: 'T2' },
@@ -84,7 +86,7 @@ export default function AgentManagePage() {
   const params = useParams<{ agentId: string }>();
   const agentId = params?.agentId || '';
 
-  const [tab, setTab] = useState<TabKey>('guardrails');
+  const [tab, setTab] = useState<TabKey>('profile');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -94,10 +96,14 @@ export default function AgentManagePage() {
   const [agent, setAgent] = useState<DynamicAgentRole | null>(null);
   const [isActive, setIsActive] = useState(false);
   const [policy, setPolicy] = useState<AgentPolicyDoc | null>(null);
+  const [savedPolicyJson, setSavedPolicyJson] = useState<string>('');
   const [connections, setConnections] = useState<PlatformConnection[]>([]);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>([]);
   const [schedules, setSchedules] = useState<AgentScheduledTask[]>([]);
   const [events, setEvents] = useState<SocialAutomationEvent[]>([]);
+  const [usedInTemplates, setUsedInTemplates] = useState<AgentTemplateUsageSummary[]>([]);
+  const [showUnconnectedTools, setShowUnconnectedTools] = useState(false);
+  const [quickTestTemplateId, setQuickTestTemplateId] = useState<string>('');
 
   // Inline add rule inputs
   const [newAllowedText, setNewAllowedText] = useState('');
@@ -144,10 +150,17 @@ export default function AgentManagePage() {
     setAgent(data.agent);
     setIsActive(Boolean(data.isActive));
     setPolicy(data.policy);
+    setSavedPolicyJson(JSON.stringify(data.policy));
     setConnections(data.connections || []);
     setKnowledgeDocs(data.knowledgeDocs || []);
     setSchedules(data.schedules || []);
     setEvents(data.events || []);
+    const tplList = (data.usedInTemplates || []) as AgentTemplateUsageSummary[];
+    setUsedInTemplates(tplList);
+    setQuickTestTemplateId((prev) => {
+      if (prev && tplList.some((t) => t.id === prev)) return prev;
+      return tplList.find((t) => t.isRunning)?.id || tplList[0]?.id || '';
+    });
   }, [agentId]);
 
   useEffect(() => {
@@ -167,10 +180,14 @@ export default function AgentManagePage() {
         setAgent(data.agent);
         setIsActive(Boolean(data.isActive));
         setPolicy(data.policy);
+        setSavedPolicyJson(JSON.stringify(data.policy));
         setConnections(data.connections || []);
         setKnowledgeDocs(data.knowledgeDocs || []);
         setSchedules(data.schedules || []);
         setEvents(data.events || []);
+        const tplList = (data.usedInTemplates || []) as AgentTemplateUsageSummary[];
+        setUsedInTemplates(tplList);
+        setQuickTestTemplateId(tplList.find((t) => t.isRunning)?.id || tplList[0]?.id || '');
       } finally {
         if (active) setLoading(false);
       }
@@ -180,8 +197,21 @@ export default function AgentManagePage() {
     };
   }, [agentId]);
 
-  const handleSavePolicy = async () => {
-    if (!agent || !policy) return;
+  const isDirty = Boolean(policy && savedPolicyJson && JSON.stringify(policy) !== savedPolicyJson);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isDirty]);
+
+  const handleSavePolicy = useCallback(async (overridePolicy?: AgentPolicyDoc): Promise<boolean> => {
+    const target = overridePolicy ?? policy;
+    if (!agent || !target) return false;
     setSaving(true);
     setNotice('');
     setError('');
@@ -189,23 +219,38 @@ export default function AgentManagePage() {
       const res = await fetch(`/api/workspace/agents/${encodeURIComponent(agent.id)}/policy`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(policy),
+        body: JSON.stringify(target),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Không thể lưu chính sách nhân sự.');
+        setError(data.error || 'Không thể lưu hồ sơ gốc nhân sự.');
+        return false;
       } else {
         setPolicy(data.policy);
+        setSavedPolicyJson(JSON.stringify(data.policy));
         setNotice(
-          'Đã lưu ma trận quyền Được phép / Không được phép & phân quyền truy cập (đã đồng bộ với các nền tảng).'
+          `Đã lưu Hồ sơ gốc của ${agent.id}! Các Node trên Canvas Bước 3 đang ở chế độ "Theo hồ sơ gốc" sẽ tự áp dụng ngay.`
         );
+        return true;
       }
     } catch {
       setError('Không thể kết nối máy chủ. Vui lòng thử lại.');
+      return false;
     } finally {
       setSaving(false);
     }
-  };
+  }, [agent, policy]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!saving && policy && isDirty) void handleSavePolicy();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSavePolicy, isDirty, policy, saving]);
 
   const handleCreateSchedule = async () => {
     if (!agent) return;
@@ -356,11 +401,17 @@ export default function AgentManagePage() {
     setQuickTestRunning(true);
     setError('');
     try {
+      // Auto-save unsaved edits so the live test ALWAYS reflects what the user just configured
+      if (isDirty) {
+        const savedOk = await handleSavePolicy();
+        if (!savedOk) return;
+      }
       const res = await fetch('/api/workspace/workflows/simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           agentId: agent.id,
+          templateId: quickTestTemplateId || undefined,
           incomingText: quickTestMsg.trim(),
         }),
       });
@@ -438,17 +489,109 @@ export default function AgentManagePage() {
     });
   };
 
+  const connectedFamilies = new Set<string>(['core']);
+  for (const c of connections) {
+    if (c.status === 'connected') {
+      connectedFamilies.add(detectPlatformFamily(c.platformName || c.platformId));
+    }
+  }
+  const allToolGroups = Object.keys(TOOL_GROUP_LABELS) as ToolPlatformGroup[];
+  const connectedToolGroups = allToolGroups.filter((g) => connectedFamilies.has(g));
+  const otherToolGroups = allToolGroups.filter((g) => !connectedFamilies.has(g));
+
+  const renderToolGrid = (group: ToolPlatformGroup) => {
+    const items = AGENT_TOOL_REGISTRY.filter((t) => t.group === group);
+    if (items.length === 0) return null;
+    return (
+      <div key={group} className="space-y-2">
+        <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#0369A1]">
+          {TOOL_GROUP_LABELS[group]} ({items.length})
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {items.map((tool) => {
+            const on = enabledToolsList.includes(tool.key);
+            const mode = toolExecModes[tool.key] || 'auto';
+            return (
+              <div
+                key={tool.key}
+                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                  on ? 'border-[#BAE6FD] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => {
+                        const next = on
+                          ? enabledToolsList.filter((k) => k !== tool.key)
+                          : [...enabledToolsList, tool.key];
+                        setPolicy({ ...policy, enabledToolKeys: next });
+                      }}
+                      className="mt-0.5 accent-[#0284C7] cursor-pointer"
+                    />
+                    <span className="min-w-0">
+                      <strong className="block text-[#0F172A] leading-tight">{tool.label}</strong>
+                      <span className="block text-[11px] text-[#64748B] mt-0.5">
+                        {tool.description}
+                      </span>
+                    </span>
+                  </label>
+                  {tool.riskLevel === 'high' && (
+                    <span className="rounded bg-[#FEF2F2] border border-[#FECACA] px-1.5 py-0.5 text-[9px] font-bold text-[#DC2626] shrink-0">
+                      Rủi ro cao
+                    </span>
+                  )}
+                </div>
+                {on && tool.riskLevel !== 'low' && (
+                  <div className="pt-2 border-t border-[#BAE6FD] flex items-center justify-between text-[11px]">
+                    <span className="text-[#475569]">Chế độ thực thi:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPolicy({
+                          ...policy,
+                          toolExecutionModes: {
+                            ...toolExecModes,
+                            [tool.key]: mode === 'auto' ? 'telegram-approval' : 'auto',
+                          },
+                        })
+                      }
+                      className={`rounded px-2 py-0.5 font-semibold border cursor-pointer ${
+                        mode === 'telegram-approval'
+                          ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                          : 'bg-white border-[#BAE6FD] text-[#0369A1]'
+                      }`}
+                    >
+                      {mode === 'telegram-approval' ? 'Hỏi duyệt Telegram trước' : 'Tự chạy 100%'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 ${isDirty ? 'pb-20' : ''}`}>
       {/* Breadcrumb + Top Identity Card */}
       <div className="space-y-3">
-        <Link
-          href="/workspace/nhan-su"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Quay lại 2. Đội ngũ Nhân sự AI
-        </Link>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Link
+            href="/workspace/nhan-su"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Quay lại 2. Đội ngũ Nhân sự AI
+          </Link>
+          <span className="text-[11px] font-semibold text-[#475569]">
+            Tầng 1 · <strong className="text-[#0369A1]">Hồ sơ gốc</strong> (áp dụng mặc định cho mọi Template ở Bước 3)
+          </span>
+        </div>
 
         <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-4 min-w-0">
@@ -480,8 +623,9 @@ export default function AgentManagePage() {
               </div>
               <p className="text-xs text-[#475569]">
                 {getDepartmentShortLabel(agent.department)} · {allowedCount} đầu việc được phép ·{' '}
-                {forbiddenCount} rào chắn cấm · {activeChannelCount} nền tảng được truy cập ·{' '}
-                {schedules.filter((s) => s.enabled).length} lịch hẹn đang chạy
+                {forbiddenCount} rào chắn cấm · {activeChannelCount} nền tảng ·{' '}
+                {enabledToolsList.length}/{AGENT_TOOL_REGISTRY.length} công cụ ·{' '}
+                {schedules.filter((s) => s.enabled).length} lịch hẹn
               </p>
             </div>
           </div>
@@ -489,12 +633,59 @@ export default function AgentManagePage() {
           <button
             type="button"
             disabled={saving}
-            onClick={handleSavePolicy}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 shrink-0 cursor-pointer"
+            onClick={() => void handleSavePolicy()}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 shrink-0 cursor-pointer ${
+              isDirty ? 'bg-[#D97706] hover:bg-[#B45309]' : 'bg-[#0284C7] hover:bg-[#0369A1]'
+            }`}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Đang lưu...' : 'Lưu chính sách nhân sự'}
+            {saving ? 'Đang lưu...' : isDirty ? 'Lưu thay đổi*' : 'Đã lưu Hồ sơ gốc'}
           </button>
+        </div>
+
+        {/* Live Step 3 Template Usage Sync Strip */}
+        <div className="rounded-xl border border-[#BAE6FD] bg-[#EFF6FF] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-[#0369A1]">
+            <span className="font-bold">Đang dùng trong Template (Bước 3):</span>
+            {usedInTemplates.length === 0 ? (
+              <span className="text-[#475569]">
+                Chưa được kéo vào sơ đồ nào — cấu hình ở đây sẽ tự dùng khi bạn thêm {agent.id} vào Canvas.
+              </span>
+            ) : (
+              usedInTemplates.map((tpl) => (
+                <Link
+                  key={tpl.id}
+                  href={`/workspace/phoi-hop?template=${encodeURIComponent(tpl.id)}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#BAE6FD] bg-white hover:border-[#0284C7] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A]"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${tpl.isRunning ? 'bg-[#059669]' : 'bg-[#94A3B8]'}`}
+                  />
+                  <span>{tpl.name}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      tpl.overrideLabels.length > 0
+                        ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                        : 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                    }`}
+                  >
+                    {tpl.overrideLabels.length > 0
+                      ? `Ghi đè: ${tpl.overrideLabels.join(', ')}`
+                      : 'Theo hồ sơ gốc'}
+                  </span>
+                  <ArrowRight className="h-3 w-3 text-[#0284C7]" />
+                </Link>
+              ))
+            )}
+          </div>
+          {usedInTemplates.length === 0 && (
+            <Link
+              href="/workspace/phoi-hop"
+              className="text-[11px] font-bold text-[#0284C7] hover:underline shrink-0"
+            >
+              Mở Canvas Bước 3 →
+            </Link>
+          )}
         </div>
       </div>
 
@@ -511,24 +702,29 @@ export default function AgentManagePage() {
         </div>
       )}
 
-      {/* 5-Tab Bar */}
+      {/* 6-Tab Bar */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[#E2E8F0] pb-2">
         {(
           [
-            { key: 'guardrails', label: 'Hồ sơ Custom & Luật cấm', icon: ShieldCheck },
+            { key: 'profile', label: 'Hồ sơ & Test', icon: FileCode2 },
+            {
+              key: 'rules',
+              label: `Được phép & Cấm (${allowedCount}/${forbiddenCount})`,
+              icon: ShieldCheck,
+            },
             {
               key: 'access',
-              label: `Quyền Kênh & SOP (${activeChannelCount})`,
+              label: `Kênh & SOP (${activeChannelCount})`,
               icon: KeyRound,
             },
             {
               key: 'tools',
-              label: `Công cụ AI (${enabledToolsList.length}/36)`,
+              label: `Công cụ AI (${enabledToolsList.length}/${AGENT_TOOL_REGISTRY.length})`,
               icon: Wrench,
             },
             {
               key: 'schedules',
-              label: `Tác vụ đặt lịch (${schedules.length})`,
+              label: `Lịch hẹn (${schedules.length})`,
               icon: CalendarClock,
             },
             { key: 'logs', label: `Nhật ký (${events.length})`, icon: Activity },
@@ -554,10 +750,244 @@ export default function AgentManagePage() {
         })}
       </div>
 
-      {/* TAB 1: ALLOWED VS FORBIDDEN MATRIX */}
-      {tab === 'guardrails' && (
+      {/* TAB 1: PROFILE (.MD) + AUTONOMY + LIVE TEST */}
+      {tab === 'profile' && (
         <div className="space-y-5">
+          {/* Autonomy & Persona Card */}
+          <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#0F172A]">
+                Mức độ tự chủ mặc định (Human-in-the-Loop)
+              </label>
+              <select
+                value={policy.autonomyMode}
+                onChange={(e) =>
+                  setPolicy({ ...policy, autonomyMode: e.target.value as AgentAutonomyMode })
+                }
+                className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A]"
+              >
+                <option value="autonomous">Tự động thực thi 24/7 trong phạm vi đã cho phép</option>
+                <option value="confirm-risky">
+                  Tự chạy việc thường · Chờ quản lý duyệt các thao tác rủi ro cao
+                </option>
+                <option value="draft-only">
+                  Chỉ soạn nháp chờ duyệt — tuyệt đối không tự gửi ra ngoài
+                </option>
+              </select>
+              <p className="text-[11px] text-[#64748B]">
+                Áp dụng mặc định trên mọi Template (trừ khi bạn ghi đè riêng từng Node ở Bước 3).
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#0F172A]">
+                Giọng điệu &amp; Ghi chú ngắn riêng cho {agent.id}
+              </label>
+              <textarea
+                rows={3}
+                value={policy.customPersonaNote}
+                onChange={(e) => setPolicy({ ...policy, customPersonaNote: e.target.value })}
+                placeholder="VD: Luôn xưng 'em', gọi khách là 'anh/chị', báo giá kèm phí ship rõ ràng và mời để lại SĐT..."
+                className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
+              />
+            </div>
+          </div>
+
+          {/* Custom .md Profile Picker & Quick DeepSI-M1 Tester */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCode2 className="h-4 w-4 text-[#0284C7]" />
+                  <h3 className="text-sm font-bold text-[#0F172A]">
+                    Bộ Mặc định &amp; Hồ sơ Custom (.md)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCreatingMd((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#0369A1] cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" /> Tạo nhanh .md
+                </button>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-3 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={policy.useDefaultProfile !== false}
+                  onChange={(e) => setPolicy({ ...policy, useDefaultProfile: e.target.checked })}
+                  className="mt-0.5 accent-[#0284C7]"
+                />
+                <span>
+                  <strong className="block text-[#0F172A]">
+                    Dùng Bộ Mặc định DeepSI ({agent.id})
+                  </strong>
+                  <span className="text-[11px] text-[#475569]">
+                    Tắt nếu muốn nhân sự vận hành 100% theo các file Custom <code>.md</code> bên
+                    dưới.
+                  </span>
+                </span>
+              </label>
+
+              {creatingMd && (
+                <div className="rounded-lg border border-[#0284C7] bg-[#F8FAFC] p-3 space-y-2">
+                  <input
+                    type="text"
+                    value={newMdTitle}
+                    onChange={(e) => setNewMdTitle(e.target.value)}
+                    placeholder="Tên hồ sơ Custom (VD: Kịch bản tư vấn mỹ phẩm cao cấp)"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <textarea
+                    rows={4}
+                    value={newMdContent}
+                    onChange={(e) => setNewMdContent(e.target.value)}
+                    placeholder="# Phong cách tư vấn&#10;- Chào lịch sự theo tên khách&#10;- Hỏi tình trạng da trước khi đề xuất combo..."
+                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-mono"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingMd}
+                    onClick={handleQuickCreateMd}
+                    className="w-full rounded-md bg-[#0284C7] text-white text-xs font-semibold py-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {savingMd ? 'Đang lưu...' : 'Lưu vào Kho & Gắn cho nhân sự này'}
+                  </button>
+                </div>
+              )}
+
+              {customMdDocs.length === 0 ? (
+                <p className="text-xs text-[#64748B] rounded-lg border border-dashed border-[#CBD5E1] p-3">
+                  Chưa có file Custom <code>.md</code> nào. Bấm <strong>+ Tạo nhanh .md</strong>{' '}
+                  hoặc tải file tại{' '}
+                  <Link href="/workspace/du-lieu" className="text-[#0284C7] font-semibold underline">
+                    Kho tài liệu
+                  </Link>
+                  .
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {customMdDocs.map((doc) => {
+                    const checked = customProfileIds.includes(doc.id);
+                    return (
+                      <label
+                        key={doc.id}
+                        className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer ${
+                          checked ? 'border-[#0284C7] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPolicy({
+                              ...policy,
+                              customProfileDocIds: checked
+                                ? customProfileIds.filter((id) => id !== doc.id)
+                                : [...customProfileIds, doc.id],
+                            })
+                          }
+                          className="mt-0.5 accent-[#0284C7]"
+                        />
+                        <span className="min-w-0">
+                          <strong className="block text-[#0F172A] truncate">{doc.title}</strong>
+                          <span className="text-[11px] text-[#64748B] line-clamp-1">
+                            {doc.content.slice(0, 100)}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Quick DeepSI-M1 1-message Live Test (auto-saves edits + picks real template!) */}
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Test nhanh 1 câu với DeepSI-M1 ({agent.id})
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Tự động lưu thay đổi mới nhất trước khi chạy thử để phản ánh đúng giọng điệu, Custom{' '}
+                  <code>.md</code> và phân quyền SOP.
+                </p>
+              </div>
+              {usedInTemplates.length > 0 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[#475569] shrink-0">Chạy theo Template:</span>
+                  <select
+                    value={quickTestTemplateId}
+                    onChange={(e) => setQuickTestTemplateId(e.target.value)}
+                    className="flex-1 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
+                  >
+                    {usedInTemplates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.isRunning ? '● ' : ''}
+                        {t.name} ({t.id})
+                      </option>
+                    ))}
+                    <option value="">Không dùng Template (chỉ test Hồ sơ gốc)</option>
+                  </select>
+                </div>
+              )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={quickTestMsg}
+                  onChange={(e) => setQuickTestMsg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleQuickTestM1();
+                    }
+                  }}
+                  placeholder="VD: Xin chào, shop có những tài liệu và bảng giá gì?"
+                  className="flex-1 rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs focus:outline-none focus:border-[#0284C7]"
+                />
+                <button
+                  type="button"
+                  disabled={quickTestRunning || quickTestMsg.trim().length < 2}
+                  onClick={() => void handleQuickTestM1()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-2 cursor-pointer shrink-0"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {quickTestRunning ? 'Đang chạy...' : isDirty ? 'Lưu & Thử' : 'Thử ngay'}
+                </button>
+              </div>
+
+              {quickTestOutput && (
+                <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[#0369A1]">
+                    <span>Engine: {quickTestOutput.provider}</span>
+                    <span>{quickTestOutput.tokens.toLocaleString('vi-VN')} token</span>
+                  </div>
+                  <p className="text-[#0F172A] whitespace-pre-wrap leading-relaxed">
+                    {quickTestOutput.reply}
+                  </p>
+                  <div className="pt-1.5 border-t border-[#BAE6FD] flex flex-wrap gap-2 text-[10px]">
+                    <span className="text-[#047857] font-semibold">
+                      Đã đọc ({quickTestOutput.permitted.length}):{' '}
+                      {quickTestOutput.permitted.join(', ') || 'Không có'}
+                    </span>
+                    {quickTestOutput.denied.length > 0 && (
+                      <span className="text-[#DC2626] font-semibold">
+                        Đã chặn ({quickTestOutput.denied.length}):{' '}
+                        {quickTestOutput.denied.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: ALLOWED VS FORBIDDEN MATRIX */}
+      {tab === 'rules' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* LEFT: ALLOWED ACTIONS */}
             <div className="rounded-xl border border-[#BAE6FD] bg-white overflow-hidden">
               <div className="px-5 py-4 bg-[#EFF6FF] border-b border-[#BAE6FD] flex items-center gap-2">
@@ -711,224 +1141,9 @@ export default function AgentManagePage() {
               </div>
             </div>
           </div>
-
-          {/* Autonomy & Persona Card */}
-          <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-[#0F172A]">
-                Mức độ tự chủ &amp; Con người kiểm soát (Human-in-the-Loop)
-              </label>
-              <select
-                value={policy.autonomyMode}
-                onChange={(e) =>
-                  setPolicy({ ...policy, autonomyMode: e.target.value as AgentAutonomyMode })
-                }
-                className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A]"
-              >
-                <option value="autonomous">Tự động thực thi 24/7 trong phạm vi đã cho phép</option>
-                <option value="confirm-risky">
-                  Tự chạy việc thường · Chờ quản lý duyệt các thao tác rủi ro/tài chính
-                </option>
-                <option value="draft-only">
-                  Chỉ soạn nháp lưu vào Nhật ký — tuyệt đối không tự gửi ra ngoài
-                </option>
-              </select>
-              <p className="text-[11px] text-[#64748B]">
-                Với các thao tác chốt chiết khấu đặc biệt, hoàn tiền hoặc gửi email/đăng bài ra
-                ngoài, khuyến nghị bật chế độ kiểm duyệt hoặc <strong>Hỏi duyệt Telegram</strong> ở
-                tab Công cụ AI.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-[#0F172A]">
-                Giọng điệu &amp; Hướng dẫn riêng cho {agent.id}
-              </label>
-              <textarea
-                rows={3}
-                value={policy.customPersonaNote}
-                onChange={(e) => setPolicy({ ...policy, customPersonaNote: e.target.value })}
-                placeholder="VD: Luôn xưng 'em', gọi khách là 'anh/chị', báo giá kèm phí ship rõ ràng và mời để lại SĐT..."
-                className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-              />
-            </div>
-          </div>
-
-          {/* Custom .md Profile Picker & Quick DeepSI-M1 Tester */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <FileCode2 className="h-4 w-4 text-[#0284C7]" />
-                  <h3 className="text-sm font-bold text-[#0F172A]">
-                    Bộ Mặc định &amp; Hồ sơ Custom (.md)
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCreatingMd((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#BAE6FD] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#0369A1] cursor-pointer"
-                >
-                  <Plus className="h-3 w-3" /> Tạo nhanh .md
-                </button>
-              </div>
-
-              <label className="flex items-start gap-2.5 rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-3 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={policy.useDefaultProfile !== false}
-                  onChange={(e) => setPolicy({ ...policy, useDefaultProfile: e.target.checked })}
-                  className="mt-0.5 accent-[#0284C7]"
-                />
-                <span>
-                  <strong className="block text-[#0F172A]">
-                    Dùng Bộ Mặc định DeepSI ({agent.id})
-                  </strong>
-                  <span className="text-[11px] text-[#475569]">
-                    Tắt nếu muốn nhân sự vận hành 100% theo các file Custom <code>.md</code> bên
-                    dưới.
-                  </span>
-                </span>
-              </label>
-
-              {creatingMd && (
-                <div className="rounded-lg border border-[#0284C7] bg-[#F8FAFC] p-3 space-y-2">
-                  <input
-                    type="text"
-                    value={newMdTitle}
-                    onChange={(e) => setNewMdTitle(e.target.value)}
-                    placeholder="Tên hồ sơ Custom (VD: Kịch bản tư vấn mỹ phẩm cao cấp)"
-                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
-                  />
-                  <textarea
-                    rows={4}
-                    value={newMdContent}
-                    onChange={(e) => setNewMdContent(e.target.value)}
-                    placeholder="# Phong cách tư vấn&#10;- Chào lịch sự theo tên khách&#10;- Hỏi tình trạng da trước khi đề xuất combo..."
-                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-mono"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingMd}
-                    onClick={handleQuickCreateMd}
-                    className="w-full rounded-md bg-[#0284C7] text-white text-xs font-semibold py-2 cursor-pointer disabled:opacity-50"
-                  >
-                    {savingMd ? 'Đang lưu...' : 'Lưu vào Kho & Gắn cho nhân sự này'}
-                  </button>
-                </div>
-              )}
-
-              {customMdDocs.length === 0 ? (
-                <p className="text-xs text-[#64748B] rounded-lg border border-dashed border-[#CBD5E1] p-3">
-                  Chưa có file Custom <code>.md</code> nào. Bấm <strong>+ Tạo nhanh .md</strong>{' '}
-                  hoặc tải file tại{' '}
-                  <Link href="/workspace/du-lieu" className="text-[#0284C7] font-semibold underline">
-                    Kho tài liệu
-                  </Link>
-                  .
-                </p>
-              ) : (
-                <div className="space-y-1.5 max-h-52 overflow-y-auto">
-                  {customMdDocs.map((doc) => {
-                    const checked = customProfileIds.includes(doc.id);
-                    return (
-                      <label
-                        key={doc.id}
-                        className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer ${
-                          checked ? 'border-[#0284C7] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setPolicy({
-                              ...policy,
-                              customProfileDocIds: checked
-                                ? customProfileIds.filter((id) => id !== doc.id)
-                                : [...customProfileIds, doc.id],
-                            })
-                          }
-                          className="mt-0.5 accent-[#0284C7]"
-                        />
-                        <span className="min-w-0">
-                          <strong className="block text-[#0F172A] truncate">{doc.title}</strong>
-                          <span className="text-[11px] text-[#64748B] line-clamp-1">
-                            {doc.content.slice(0, 100)}
-                          </span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Quick DeepSI-M1 1-message Live Test */}
-            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#0F172A]">
-                  Test nhanh 1 câu với DeepSI-M1 ({agent.id})
-                </h3>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Kiểm tra tức thì giọng điệu, Custom <code>.md</code> và phân quyền tài liệu (nhớ
-                  bấm <strong>Lưu chính sách nhân sự</strong> trước khi test thay đổi mới).
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={quickTestMsg}
-                  onChange={(e) => setQuickTestMsg(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleQuickTestM1();
-                    }
-                  }}
-                  placeholder="VD: Shop ơi báo giá combo và chính sách bảo hành giúp mình..."
-                  className="flex-1 rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs focus:outline-none focus:border-[#0284C7]"
-                />
-                <button
-                  type="button"
-                  disabled={quickTestRunning || quickTestMsg.trim().length < 2}
-                  onClick={handleQuickTestM1}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-2 cursor-pointer shrink-0"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {quickTestRunning ? 'Đang chạy...' : 'Thử ngay'}
-                </button>
-              </div>
-
-              {quickTestOutput && (
-                <div className="rounded-lg border border-[#BAE6FD] bg-[#EFF6FF] p-3 space-y-2 text-xs">
-                  <div className="flex items-center justify-between text-[10px] font-mono text-[#0369A1]">
-                    <span>Engine: {quickTestOutput.provider}</span>
-                    <span>{quickTestOutput.tokens.toLocaleString('vi-VN')} token</span>
-                  </div>
-                  <p className="text-[#0F172A] whitespace-pre-wrap leading-relaxed">
-                    {quickTestOutput.reply}
-                  </p>
-                  <div className="pt-1.5 border-t border-[#BAE6FD] flex flex-wrap gap-2 text-[10px]">
-                    <span className="text-[#047857] font-semibold">
-                      Đã đọc ({quickTestOutput.permitted.length}):{' '}
-                      {quickTestOutput.permitted.join(', ') || 'Không có'}
-                    </span>
-                    {quickTestOutput.denied.length > 0 && (
-                      <span className="text-[#DC2626] font-semibold">
-                        Đã chặn ({quickTestOutput.denied.length}):{' '}
-                        {quickTestOutput.denied.join(', ')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
       )}
 
-      {/* TAB 2: ACCESS CONTROL (PLATFORMS + SOP DOCS + SENSITIVE LOCKS) */}
+      {/* TAB 3: ACCESS CONTROL (PLATFORMS + SOP DOCS) */}
       {tab === 'access' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Platform Access Matrix */}
@@ -973,6 +1188,15 @@ export default function AgentManagePage() {
                             <ArrowRight className="h-3 w-3" />
                           </Link>
                           <p className="text-[11px] text-[#64748B] truncate">{conn.accountLabel}</p>
+                          {usedInTemplates.some((t) => t.targetConnectionIds.includes(conn.id)) && (
+                            <p className="text-[10px] font-semibold text-[#047857] mt-0.5">
+                              Đang nối trong Template:{' '}
+                              {usedInTemplates
+                                .filter((t) => t.targetConnectionIds.includes(conn.id))
+                                .map((t) => t.name)
+                                .join(', ')}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -1070,7 +1294,7 @@ export default function AgentManagePage() {
                             </>
                           ) : (
                             <>
-                              <Minus className="h-3 w-3" /> Theo kênh
+                              <Minus className="h-3 w-3" /> Mặc định
                             </>
                           )}
                         </span>
@@ -1091,17 +1315,18 @@ export default function AgentManagePage() {
         </div>
       )}
 
-      {/* TAB 3: 36 AI TOOLS DEFAULT CONFIG */}
+      {/* TAB 4: 36 AI TOOLS DEFAULT CONFIG (CONNECTED FIRST!) */}
       {tab === 'tools' && (
         <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
             <div>
               <h3 className="text-sm font-bold text-[#0F172A]">
-                Danh sách Công cụ mặc định cho {agent.id} ({enabledToolsList.length} / 36 đang bật)
+                Danh sách Công cụ mặc định cho {agent.id} ({enabledToolsList.length} / {AGENT_TOOL_REGISTRY.length} đang bật)
               </h3>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Cấu hình này áp dụng mặc định cho mọi sơ đồ, và có thể ghi đè riêng từng Node trên
-                Canvas Bước 3.
+                Hiển thị trước công cụ của <strong>các nền tảng bạn đã kết nối</strong>. Cấu hình này
+                áp dụng mặc định cho mọi Template trừ khi Node trên Canvas Bước 3 bật{' '}
+                <em>Ghi đè riêng</em>.
               </p>
             </div>
             <button
@@ -1119,86 +1344,24 @@ export default function AgentManagePage() {
           </div>
 
           <div className="space-y-5">
-            {(Object.keys(TOOL_GROUP_LABELS) as ToolPlatformGroup[]).map((group) => {
-              const items = AGENT_TOOL_REGISTRY.filter((t) => t.group === group);
-              if (items.length === 0) return null;
-              return (
-                <div key={group} className="space-y-2">
-                  <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#0369A1]">
-                    {TOOL_GROUP_LABELS[group]} ({items.length})
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {items.map((tool) => {
-                      const on = enabledToolsList.includes(tool.key);
-                      const mode = toolExecModes[tool.key] || 'auto';
-                      return (
-                        <div
-                          key={tool.key}
-                          className={`rounded-lg border p-3 text-xs space-y-2 ${
-                            on ? 'border-[#BAE6FD] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={on}
-                                onChange={() => {
-                                  const next = on
-                                    ? enabledToolsList.filter((k) => k !== tool.key)
-                                    : [...enabledToolsList, tool.key];
-                                  setPolicy({ ...policy, enabledToolKeys: next });
-                                }}
-                                className="mt-0.5 accent-[#0284C7] cursor-pointer"
-                              />
-                              <span className="min-w-0">
-                                <strong className="block text-[#0F172A] leading-tight">
-                                  {tool.label}
-                                </strong>
-                                <span className="block text-[11px] text-[#64748B] mt-0.5">
-                                  {tool.description}
-                                </span>
-                              </span>
-                            </label>
-                            {tool.riskLevel === 'high' && (
-                              <span className="rounded bg-[#FEF2F2] border border-[#FECACA] px-1.5 py-0.5 text-[9px] font-bold text-[#DC2626] shrink-0">
-                                Rủi ro cao
-                              </span>
-                            )}
-                          </div>
-                          {on && tool.riskLevel !== 'low' && (
-                            <div className="pt-2 border-t border-[#BAE6FD] flex items-center justify-between text-[11px]">
-                              <span className="text-[#475569]">Chế độ thực thi:</span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPolicy({
-                                    ...policy,
-                                    toolExecutionModes: {
-                                      ...toolExecModes,
-                                      [tool.key]: mode === 'auto' ? 'telegram-approval' : 'auto',
-                                    },
-                                  })
-                                }
-                                className={`rounded px-2 py-0.5 font-semibold border cursor-pointer ${
-                                  mode === 'telegram-approval'
-                                    ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
-                                    : 'bg-white border-[#BAE6FD] text-[#0369A1]'
-                                }`}
-                              >
-                                {mode === 'telegram-approval'
-                                  ? 'Hỏi duyệt Telegram trước'
-                                  : 'Tự chạy 100%'}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+            {connectedToolGroups.map((g) => renderToolGrid(g))}
+
+            {otherToolGroups.length > 0 && (
+              <div className="pt-3 border-t border-[#E2E8F0] space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowUnconnectedTools((v) => !v)}
+                  className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#475569] cursor-pointer"
+                >
+                  {showUnconnectedTools
+                    ? 'Thu gọn công cụ nền tảng chưa kết nối'
+                    : `Hiện thêm công cụ nền tảng chưa kết nối (${otherToolGroups.length} nhóm)`}
+                </button>
+                {showUnconnectedTools && (
+                  <div className="space-y-5">{otherToolGroups.map((g) => renderToolGrid(g))}</div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1581,6 +1744,39 @@ export default function AgentManagePage() {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Sticky Bottom Unsaved-Changes Save Bar */}
+      {isDirty && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-32px)] max-w-2xl rounded-xl border-2 border-[#D97706] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-[#92400E]">
+            <strong className="block text-[#0F172A]">
+              Bạn có thay đổi chưa lưu cho Hồ sơ gốc {agent.id}
+            </strong>
+            <span>Nhấn Ctrl/Cmd+S hoặc nút bên phải để áp dụng ngay (tự đồng bộ sang Bước 3).</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                if (savedPolicyJson) setPolicy(JSON.parse(savedPolicyJson) as AgentPolicyDoc);
+              }}
+              className="rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#475569] cursor-pointer"
+            >
+              Hoàn tác
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSavePolicy()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? 'Đang lưu...' : 'Lưu hồ sơ gốc ngay'}
+            </button>
           </div>
         </div>
       )}

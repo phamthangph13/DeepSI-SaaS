@@ -44,7 +44,11 @@ import {
 import { WorkflowNodeInspector } from '@/components/workspace/WorkflowNodeInspector';
 import { WorkflowPlatformNodeInspector } from '@/components/workspace/WorkflowPlatformNodeInspector';
 import { WorkflowConditionEditor } from '@/components/workspace/WorkflowConditionEditor';
-import { detectPlatformFamily, getEffectiveSpreadsheetTabs } from '@/lib/governance';
+import {
+  detectPlatformFamily,
+  getEffectiveSpreadsheetTabs,
+  getNodeOverrideLabels,
+} from '@/lib/governance';
 
 const NODE_W = 220;
 const NODE_H = 100;
@@ -1361,16 +1365,12 @@ export function AgentWorkflowCanvas({
                       if (p.channelDocAccessMode === 'selected') {
                         badges.push(`${p.channelAllowedDocIds?.length || 0} SOP`);
                       }
-                    } else if (!isPlatform && node.nodeConfig) {
-                      const c = node.nodeConfig;
-                      if (c.customProfileDocIds && c.customProfileDocIds.length > 0) {
-                        badges.push(`${c.customProfileDocIds.length} .md`);
-                      }
-                      if (c.deniedDocIds && c.deniedDocIds.length > 0) {
-                        badges.push(`Chặn ${c.deniedDocIds.length} SOP`);
-                      }
-                      if (c.enabledToolKeys && c.enabledToolKeys.length > 0) {
-                        badges.push(`${c.enabledToolKeys.length} Tools`);
+                    } else if (!isPlatform) {
+                      const ov = getNodeOverrideLabels(node.nodeConfig);
+                      if (ov.length > 0) {
+                        badges.push(`Ghi đè: ${ov.join(', ')}`);
+                      } else {
+                        badges.push('Theo hồ sơ gốc');
                       }
                     }
                     if (badges.length === 0) return null;
@@ -1379,7 +1379,13 @@ export function AgentWorkflowCanvas({
                         {badges.slice(0, 3).map((b) => (
                           <span
                             key={b}
-                            className="rounded bg-[#F1F5F9] border border-[#E2E8F0] px-1.5 py-0.5 text-[9px] font-semibold text-[#334155] truncate max-w-[100px]"
+                            className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold truncate max-w-[190px] ${
+                              b.startsWith('Ghi đè:')
+                                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                                : b === 'Theo hồ sơ gốc'
+                                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                                  : 'bg-[#F1F5F9] border-[#E2E8F0] text-[#334155]'
+                            }`}
                           >
                             {b}
                           </span>
@@ -1510,17 +1516,35 @@ export function AgentWorkflowCanvas({
             }
 
             const inspectedAgent = agents.find((a) => a.id === inspectedNode.refId);
+            const wiredConnIds = edges
+              .filter(
+                (e) => e.fromNodeId === inspectedNode.id || e.toNodeId === inspectedNode.id
+              )
+              .map((e) => (e.fromNodeId === inspectedNode.id ? e.toNodeId : e.fromNodeId))
+              .map((otherId) => nodes.find((n) => n.id === otherId && n.kind === 'platform'))
+              .filter((p): p is WorkflowNode => Boolean(p))
+              .map(
+                (p) =>
+                  connections.find((c) => c.id === p.refId || c.platformId === p.refId)?.id ||
+                  p.refId
+              );
             return (
               <WorkflowNodeInspector
                 node={inspectedNode}
                 agent={inspectedAgent}
                 connections={connections}
+                wiredConnectionIds={wiredConnIds}
                 knowledgeDocs={allKnowledgeDocs}
+                isDirty={isDirty}
                 onChangeConfig={(nextCfg) => {
                   setNodes((prev) =>
-                    prev.map((n) =>
-                      n.id === inspectedNode.id ? { ...n, nodeConfig: nextCfg } : n
-                    )
+                    prev.map((n) => {
+                      if (n.id !== inspectedNode.id) return n;
+                      const clone = { ...n };
+                      if (nextCfg) clone.nodeConfig = nextCfg;
+                      else delete clone.nodeConfig;
+                      return clone;
+                    })
                   );
                   setIsDirty(true);
                 }}
@@ -1706,7 +1730,7 @@ export function AgentWorkflowCanvas({
         <TemplateScopeModal
           templateName={templateName || 'Template sơ đồ 24/7'}
           connections={connections}
-          knowledgeDocs={knowledgeDocs}
+          knowledgeDocs={allKnowledgeDocs.filter((d) => d.kind !== 'agent-custom')}
           initialScope={{
             targetConnectionIds,
             docScopeMode,
