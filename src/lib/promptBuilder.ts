@@ -239,6 +239,9 @@ export function filterToolKeysForTurn(input: {
     if (key.startsWith('tiktok_') && !input.connectedFamilies.has('tiktok-shop')) {
       return false;
     }
+    if (key.startsWith('shopee_') && !input.connectedFamilies.has('shopee')) {
+      return false;
+    }
 
     return true;
   });

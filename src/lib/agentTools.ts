@@ -7,6 +7,7 @@ export type ToolPlatformGroup =
   | 'google-sheets'
   | 'google-mail'
   | 'tiktok-shop'
+  | 'shopee'
   | 'website-widget';
 
 export type ToolActionType = 'read' | 'write' | 'communicate' | 'orchestrate';
@@ -34,6 +35,7 @@ export const TOOL_GROUP_LABELS: Record<ToolPlatformGroup, string> = {
   'google-sheets': 'Google Sheets CRM & Lịch hẹn',
   'google-mail': 'Gmail & Google Drive',
   'tiktok-shop': 'TikTok Shop / Sàn TMĐT',
+  shopee: 'Shopee Open Platform',
   'website-widget': 'Website LiveChat Widget',
 };
 
@@ -612,6 +614,72 @@ export const AGENT_TOOL_REGISTRY: AgentToolSpec[] = [
         status: {
           type: 'string',
           enum: ['UNPAID', 'AWAITING_SHIPMENT', 'IN_TRANSIT', 'CANCELLED'],
+        },
+      },
+    },
+  },
+  {
+    key: 'tiktok_lookup_returns',
+    label: 'Tra yêu cầu hoàn hàng / trả hàng / hoàn tiền TikTok Shop',
+    description: 'Kiểm tra trạng thái hoàn trả, lý do khách gửi và bằng chứng ảnh lỗi trên TikTok Shop.',
+    group: 'tiktok-shop',
+    actionType: 'read',
+    riskLevel: 'low',
+    defaultForAgents: ['AG-03', 'AG-06'],
+    requiresAssetBinding: true,
+    openaiParameters: {
+      type: 'object',
+      properties: {
+        orderId: { type: 'string' },
+      },
+    },
+  },
+
+  // ==================== 8B. SHOPEE OPEN PLATFORM (3) ====================
+  {
+    key: 'shopee_search_products',
+    label: 'Tra giá & tồn kho sản phẩm Shopee',
+    description: 'Lấy danh sách sản phẩm đang bán trên gian hàng Shopee đã kết nối.',
+    group: 'shopee',
+    actionType: 'read',
+    riskLevel: 'low',
+    defaultForAgents: ['AG-01', 'AG-02'],
+    requiresAssetBinding: true,
+    openaiParameters: {
+      type: 'object',
+      properties: { keyword: { type: 'string' } },
+    },
+  },
+  {
+    key: 'shopee_lookup_order',
+    label: 'Tra chi tiết đơn hàng Shopee',
+    description: 'Tra trạng thái đơn hàng và mã vận đơn Shopee theo mã ordersn.',
+    group: 'shopee',
+    actionType: 'read',
+    riskLevel: 'low',
+    defaultForAgents: ['AG-01', 'AG-03', 'AG-04'],
+    requiresAssetBinding: true,
+    openaiParameters: {
+      type: 'object',
+      properties: { orderSn: { type: 'string' } },
+      required: ['orderSn'],
+    },
+  },
+  {
+    key: 'shopee_list_pending_orders',
+    label: 'Quét đơn Shopee chờ xác nhận / giao / hoàn',
+    description: 'Liệt kê các đơn hàng Shopee cần xử lý nhanh để hỗ trợ CSKH & kho.',
+    group: 'shopee',
+    actionType: 'read',
+    riskLevel: 'low',
+    defaultForAgents: ['AG-03', 'AG-04', 'AG-10'],
+    requiresAssetBinding: true,
+    openaiParameters: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['UNPAID', 'READY_TO_SHIP', 'PROCESSED', 'SHIPPED', 'TO_RETURN', 'CANCELLED'],
         },
       },
     },

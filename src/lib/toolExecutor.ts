@@ -14,6 +14,7 @@ import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { encodeGmailMime, fetchWithGoogleAutoRefresh } from '@/lib/googleWorkspaceApi';
 import { callTelegramApi, sendTelegramMessage } from '@/lib/telegramApi';
 import { callTikTokShopApi } from '@/lib/tiktokShopApi';
+import { callShopeeOpenApi } from '@/lib/shopeeApi';
 import { callZaloOaApi, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
 import {
   DEFAULT_ESCALATION_PAUSE_HOURS,
@@ -879,7 +880,8 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
   if (
     toolKey === 'tiktok_search_products' ||
     toolKey === 'tiktok_lookup_order' ||
-    toolKey === 'tiktok_list_pending_orders'
+    toolKey === 'tiktok_list_pending_orders' ||
+    toolKey === 'tiktok_lookup_returns'
   ) {
     const ttConn = findPermittedConnection(['tiktok-shop']);
     if (!ttConn) {
@@ -890,10 +892,12 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       return 'Bị chặn bởi phân quyền Canvas: Quyền tra sản phẩm TikTok Shop đang tắt.';
     }
     if (
-      (toolKey === 'tiktok_lookup_order' || toolKey === 'tiktok_list_pending_orders') &&
+      (toolKey === 'tiktok_lookup_order' ||
+        toolKey === 'tiktok_list_pending_orders' ||
+        toolKey === 'tiktok_lookup_returns') &&
       pCfg?.allowLookupOrders === false
     ) {
-      return 'Bị chặn bởi phân quyền Canvas: Quyền tra đơn hàng TikTok Shop đang tắt.';
+      return 'Bị chặn bởi phân quyền Canvas: Quyền tra đơn hàng/hoàn hàng TikTok Shop đang tắt.';
     }
     if (dryRun) {
       return `[Mô phỏng] Gọi TikTok Shop API (${ttConn.accountLabel}) cho ${toolKey}: ${JSON.stringify(args)}.`;
@@ -909,14 +913,22 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
     if (!accessToken || !shopCipher) return 'TikTok Shop thiếu OAuth token hoặc shop_cipher.';
 
     const isProd = toolKey === 'tiktok_search_products';
+    const isReturns = toolKey === 'tiktok_lookup_returns';
     const body: Record<string, unknown> = {};
     if (toolKey === 'tiktok_list_pending_orders' && typeof args.status === 'string') {
       body.order_status = args.status;
     }
+    if (isReturns && typeof args.orderId === 'string' && args.orderId.trim()) {
+      body.order_ids = [args.orderId.trim()];
+    }
 
     const apiRes = await callTikTokShopApi({
       method: 'POST',
-      pathname: isProd ? '/product/202309/products/search' : '/order/202309/orders/search',
+      pathname: isProd
+        ? '/product/202309/products/search'
+        : isReturns
+          ? '/return_refund/202309/returns/search'
+          : '/order/202309/orders/search',
       query: { shop_cipher: shopCipher, page_size: '10' },
       body,
       accessToken,
@@ -924,8 +936,85 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
       tokenBundle: tokens,
     });
     return apiRes.ok
-      ? JSON.stringify(apiRes.data || {}).slice(0, 1500)
+      ? JSON.stringify(apiRes.data || {}).slice(0, 1800)
       : `TikTok Shop API lỗi: ${apiRes.message}`;
+  }
+
+  // ==================== 5B. SHOPEE OPEN PLATFORM TOOLS ====================
+  if (
+    toolKey === 'shopee_search_products' ||
+    toolKey === 'shopee_lookup_order' ||
+    toolKey === 'shopee_list_pending_orders'
+  ) {
+    const spConn = findPermittedConnection(['shopee']);
+    if (!spConn) {
+      return 'Chưa có gian hàng Shopee nào được cấp quyền cho nhân sự này.';
+    }
+    if (dryRun) {
+      return `[Mô phỏng] Gọi Shopee Open API (${spConn.accountLabel}) cho ${toolKey}: ${JSON.stringify(args)}.`;
+    }
+    const stored = await getStoredConnectionWithTokens({
+      userId: input.user.id,
+      connectionId: spConn.id,
+    });
+    const tokens = decryptTokenPayload(stored?.encryptedTokens) || {};
+    const accessToken = typeof tokens.accessToken === 'string' ? tokens.accessToken : '';
+    const shopId = String(tokens.shopId || spConn.platformId || '');
+    if (!accessToken || !shopId) {
+      return 'Shopee đang chờ xác thực OAuth (thiếu accessToken hoặc shop_id).';
+    }
+
+    if (toolKey === 'shopee_search_products') {
+      const apiRes = await callShopeeOpenApi({
+        method: 'GET',
+        path: '/api/v2/product/get_item_list',
+        query: { offset: '0', page_size: '10', item_status: 'NORMAL' },
+        accessToken,
+        shopId,
+        connectionId: spConn.id,
+        tokenBundle: tokens,
+      });
+      return apiRes.ok
+        ? JSON.stringify(apiRes.data || {}).slice(0, 1800)
+        : `Shopee API lỗi: ${apiRes.message}`;
+    }
+
+    if (toolKey === 'shopee_lookup_order') {
+      const orderSn = String(args.orderSn || '').trim();
+      if (!orderSn) return 'Vui lòng cung cấp mã đơn hàng Shopee (orderSn).';
+      const apiRes = await callShopeeOpenApi({
+        method: 'GET',
+        path: '/api/v2/order/get_order_detail',
+        query: { order_sn_list: orderSn, response_optional_fields: 'item_list,total_amount,order_status' },
+        accessToken,
+        shopId,
+        connectionId: spConn.id,
+        tokenBundle: tokens,
+      });
+      return apiRes.ok
+        ? JSON.stringify(apiRes.data || {}).slice(0, 1800)
+        : `Shopee API lỗi: ${apiRes.message}`;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const apiRes = await callShopeeOpenApi({
+      method: 'GET',
+      path: '/api/v2/order/get_order_list',
+      query: {
+        time_range_field: 'create_time',
+        time_from: String(nowSec - 7 * 86_400),
+        time_to: String(nowSec),
+        page_size: '15',
+        ...(typeof args.status === 'string' && args.status ? { order_status: args.status } : {}),
+      },
+      accessToken,
+      shopId,
+      connectionId: spConn.id,
+      tokenBundle: tokens,
+    });
+    return apiRes.ok
+      ? JSON.stringify(apiRes.data || {}).slice(0, 1800)
+      : `Shopee API lỗi: ${apiRes.message}`;
   }
 
   // ==================== 6. FACEBOOK TOOLS ====================
