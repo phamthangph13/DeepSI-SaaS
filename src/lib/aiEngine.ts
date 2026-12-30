@@ -73,8 +73,9 @@ export function sanitizeModelOutput(raw: string): string {
   return text;
 }
 
-// Negative-cache flag when the API key does not allow deepsi-v1 (/v1/ocr)
+// Negative-cache flags when deepsi-v1 (/v1/ocr) returns 403 or temporarily times out
 let ocrForbiddenUntilMs = 0;
+let ocrTimeoutUntilMs = 0;
 
 /**
  * Direct caller for DeepSI-M1 (OpenAI Chat Completions + Function Calling).
@@ -198,12 +199,30 @@ export async function callDeepSIM1(input: {
 export async function extractTextViaDeepSIOcr(input: {
   dataUrl: string;
 }): Promise<{ ok: boolean; text: string; tokensUsed: number; error?: string }> {
-  if (Date.now() < ocrForbiddenUntilMs) {
+  // DeepSI-V1 contract strictly requires base64 PNG or JPEG data URLs
+  if (!/^data:image\/(?:png|jpe?g);base64,/i.test(input.dataUrl || '')) {
+    return {
+      ok: false,
+      text: '',
+      tokensUsed: 0,
+      error: 'DeepSI-V1 /v1/ocr chỉ hỗ trợ ảnh PNG hoặc JPEG dạng base64 data URL.',
+    };
+  }
+  const now = Date.now();
+  if (now < ocrForbiddenUntilMs) {
     return {
       ok: false,
       text: '',
       tokensUsed: 0,
       error: 'OCR deepsi-v1 tạm bỏ qua (API key chưa được cấp quyền).',
+    };
+  }
+  if (now < ocrTimeoutUntilMs) {
+    return {
+      ok: false,
+      text: '',
+      tokensUsed: 0,
+      error: 'OCR deepsi-v1 tạm quá hạn, tự thử lại sau 90s.',
     };
   }
   const { baseUrl, apiKey, ocrModel } = getDeepSIConfig();
@@ -248,11 +267,15 @@ export async function extractTextViaDeepSIOcr(input: {
     const tokensUsed = typeof json?.usage?.total_tokens === 'number' ? json.usage.total_tokens : 400;
     return { ok: Boolean(text.trim()), text: text.trim(), tokensUsed };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi OCR DeepSI-V1.';
+    if (/timeout|abort/i.test(msg)) {
+      ocrTimeoutUntilMs = Date.now() + 90 * 1000;
+    }
     return {
       ok: false,
       text: '',
       tokensUsed: 0,
-      error: err instanceof Error ? err.message : 'Lỗi OCR DeepSI-V1.',
+      error: msg,
     };
   }
 }

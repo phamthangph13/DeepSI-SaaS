@@ -207,26 +207,37 @@ export async function ingestIncomingAttachments(
         summaryLines.push(`[Ảnh: ${label} — không tải được tệp gốc]`);
         continue;
       }
-      const dataUrl = `data:${dl.mimeType.startsWith('image/') ? dl.mimeType : 'image/jpeg'};base64,${dl.buffer.toString('base64')}`;
-      activeTurnParts.push({
-        type: 'image_url',
-        image_url: { url: dataUrl, detail: 'auto' },
-      });
-      totalTokens += 1_100;
+      const normMime = dl.mimeType.startsWith('image/') ? dl.mimeType : 'image/jpeg';
+      const dataUrl = `data:${normMime};base64,${dl.buffer.toString('base64')}`;
 
-      // Best-effort OCR via DeepSI-V1 (skipped gracefully when API key lacks deepsi-v1)
+      // Pipeline DeepSI-V1 -> DeepSI-M1:
+      // Try fast OCR via DeepSI-V1 first (PNG/JPEG only). If text is extracted cleanly,
+      // pass text directly into DeepSI-M1 and skip resending heavy image base64 payload!
       let extractedNote = '';
-      const ocr = await extractTextViaDeepSIOcr({ dataUrl }).catch(() => ({
-        ok: false,
-        text: '',
-        tokensUsed: 0,
-      }));
-      if (ocr.ok && ocr.text) {
-        const redacted = redactSensitiveSecrets(ocr.text).slice(0, 1800);
-        if (redacted !== ocr.text.slice(0, 1800)) sensitiveWarning = true;
-        extractedNote = redacted;
-        totalTokens += estimateVietnameseTokens(redacted);
-      } else if (options.summarizeImagesForMemory) {
+      if (/^image\/(?:png|jpe?g)$/i.test(normMime)) {
+        const ocr = await extractTextViaDeepSIOcr({ dataUrl }).catch(() => ({
+          ok: false,
+          text: '',
+          tokensUsed: 0,
+        }));
+        if (ocr.ok && ocr.text) {
+          const redacted = redactSensitiveSecrets(ocr.text).slice(0, 2400);
+          if (redacted !== ocr.text.slice(0, 2400)) sensitiveWarning = true;
+          extractedNote = redacted;
+          totalTokens += estimateVietnameseTokens(redacted);
+        }
+      }
+
+      // Only attach raw image_url for DeepSI-M1 Vision when V1 returned no text
+      if (!extractedNote) {
+        activeTurnParts.push({
+          type: 'image_url',
+          image_url: { url: dataUrl, detail: 'auto' },
+        });
+        totalTokens += 1_100;
+      }
+
+      if (!extractedNote && options.summarizeImagesForMemory) {
         const descRes = await callDeepSIM1({
           messages: [
             {
@@ -252,8 +263,8 @@ export async function ingestIncomingAttachments(
 
       summaryLines.push(
         extractedNote
-          ? `[Ảnh khách gửi: ${label}]\n${extractedNote}`
-          : `[Ảnh khách gửi: ${label} — AI đã nhận trực tiếp ảnh ở lượt này]`
+          ? `[Nội dung ảnh "${label}" (DeepSI-V1 OCR)]:\n${extractedNote}`
+          : `[Ảnh khách gửi: ${label} — AI đã tiếp nhận ảnh]`
       );
       continue;
     }
@@ -296,21 +307,8 @@ export async function ingestIncomingAttachments(
     }
 
     let extracted = '';
-    if (att.kind === 'pdf') {
-      const pdfDataUrl = `data:application/pdf;base64,${dl.buffer.toString('base64')}`;
-      const ocr = await extractTextViaDeepSIOcr({ dataUrl: pdfDataUrl }).catch(() => ({
-        ok: false,
-        text: '',
-        tokensUsed: 0,
-      }));
-      if (ocr.ok && ocr.text) {
-        extracted = ocr.text;
-      } else {
-        extracted = extractReadableTextFromBuffer(dl.buffer, dl.mimeType, att.name);
-      }
-    } else {
-      extracted = extractReadableTextFromBuffer(dl.buffer, dl.mimeType, att.name);
-    }
+    // DeepSI-V1 /v1/ocr strictly accepts PNG/JPEG data URLs only (skip wasted 400 on PDFs)
+    extracted = extractReadableTextFromBuffer(dl.buffer, dl.mimeType, att.name);
 
     if (extracted) {
       const safe = redactSensitiveSecrets(extracted).slice(0, 8_000);
