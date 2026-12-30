@@ -15,6 +15,11 @@ import { encodeGmailMime, fetchWithGoogleAutoRefresh } from '@/lib/googleWorkspa
 import { callTelegramApi, sendTelegramMessage } from '@/lib/telegramApi';
 import { callTikTokShopApi } from '@/lib/tiktokShopApi';
 import { callZaloOaApi, sendZaloCustomerMessage } from '@/lib/zaloOaApi';
+import {
+  DEFAULT_ESCALATION_PAUSE_HOURS,
+  setThreadHumanPause,
+  updateCustomerSlots,
+} from '@/lib/conversationMemory';
 
 function normalizeText(input: string): string {
   return input
@@ -32,7 +37,9 @@ export interface RealToolExecutionInput {
   allConnections: PlatformConnection[];
   platformConfigsByConnId: Map<string, WorkflowPlatformNodeConfig>;
   sourceConnection?: PlatformConnection | null;
+  sourceChannelFamily?: string;
   targetRecipientId?: string;
+  customerName?: string;
   targetCommentId?: string;
   allowedConnIds: Set<string> | null;
   deniedConnIds: Set<string>;
@@ -58,11 +65,87 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
   }
 
   if (toolKey === 'extract_customer_profile') {
-    return `Đã chuẩn hóa hồ sơ khách: ${JSON.stringify(args)}`;
+    const slots = {
+      customerName:
+        typeof args.customerName === 'string' && args.customerName.trim()
+          ? args.customerName.trim()
+          : input.customerName,
+      phone: typeof args.phone === 'string' ? args.phone.trim() : undefined,
+      email: typeof args.email === 'string' ? args.email.trim() : undefined,
+      address: typeof args.address === 'string' ? args.address.trim() : undefined,
+      productInterest:
+        typeof args.productInterest === 'string' ? args.productInterest.trim() : undefined,
+      budgetOrNote: typeof args.budgetOrNote === 'string' ? args.budgetOrNote.trim() : undefined,
+    };
+    if (!dryRun && input.sourceConnection && input.targetRecipientId) {
+      await updateCustomerSlots({
+        userId: input.user.id,
+        connectionId: input.sourceConnection.id,
+        channelFamily:
+          input.sourceChannelFamily ||
+          detectPlatformFamily(input.sourceConnection.platformName || input.sourceConnection.platformId),
+        customerId: input.targetRecipientId,
+        slots,
+        stage: slots.phone && slots.address ? 'closing' : 'collecting_info',
+        retentionDays: input.sourceConnection.dataPolicy?.retentionDays || 90,
+      });
+      return `Đã lưu hồ sơ khách hàng (đã mã hóa bảo mật) vào bộ nhớ hội thoại: ${Object.entries(slots)
+        .filter(([, v]) => Boolean(v))
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ')}`;
+    }
+    return `[Mô phỏng] Sẽ lưu hồ sơ khách hàng đã mã hóa: ${JSON.stringify(slots)}`;
   }
 
   if (toolKey === 'escalate_to_human') {
-    return `Đã gắn cờ chuyển quản lý xử lý: ${String(args.reason || 'Yêu cầu hỗ trợ trực tiếp')}`;
+    const reason = String(args.reason || 'Yêu cầu quản lý hỗ trợ trực tiếp');
+    const summary = String(args.customerSummary || '');
+    if (dryRun) {
+      return `[Mô phỏng] Sẽ tạm khóa AI ${DEFAULT_ESCALATION_PAUSE_HOURS} giờ trên hội thoại này và bắn cảnh báo khẩn về Telegram: "${reason}"`;
+    }
+    let pauseNote = 'Chưa có channelId/recipientId để khóa AI.';
+    if (input.sourceConnection && input.targetRecipientId) {
+      const paused = await setThreadHumanPause({
+        userId: input.user.id,
+        connectionId: input.sourceConnection.id,
+        channelFamily:
+          input.sourceChannelFamily ||
+          detectPlatformFamily(input.sourceConnection.platformName || input.sourceConnection.platformId),
+        customerId: input.targetRecipientId,
+        pause: true,
+        pauseHours: DEFAULT_ESCALATION_PAUSE_HOURS,
+        reason,
+      });
+      pauseNote = `Đã tạm khóa AI trên hội thoại ${paused.threadId} trong ${DEFAULT_ESCALATION_PAUSE_HOURS} giờ để quản lý trực tiếp xử lý.`;
+    }
+    // Also send real Telegram alert if user has Telegram connected
+    const tgConn = input.allConnections.find(
+      (c) =>
+        c.status === 'connected' &&
+        detectPlatformFamily(c.platformName || c.platformId) === 'telegram'
+    );
+    let tgNote = '';
+    if (tgConn) {
+      const storedTg = await getStoredConnectionWithTokens({
+        userId: input.user.id,
+        connectionId: tgConn.id,
+      });
+      const tgTokens = decryptTokenPayload(storedTg?.encryptedTokens);
+      const botToken = typeof tgTokens?.botToken === 'string' ? tgTokens.botToken : '';
+      const chatId =
+        typeof tgTokens?.ownerChatId === 'string' && tgTokens.ownerChatId
+          ? tgTokens.ownerChatId
+          : storedTg?.providerAccountId?.replace(/^tg-chat-/, '') || '';
+      if (botToken && chatId && /^-?\d+$/.test(chatId)) {
+        const sent = await sendTelegramMessage({
+          botToken,
+          chatId,
+          text: `🚨 <b>CẦN QUẢN LÝ CAN THIỆP (${input.agentId})</b>\n• Kênh: ${input.sourceChannelLabel}\n• Khách: ${input.customerName || input.targetRecipientId || 'Khách hàng'}\n• Lý do: ${reason}${summary ? `\n• Tóm tắt: ${summary}` : ''}\n<i>AI đã tự tạm dừng ${DEFAULT_ESCALATION_PAUSE_HOURS} giờ trên hội thoại này.</i>`,
+        });
+        tgNote = sent.ok ? ' Đã bắn cảnh báo khẩn sang Telegram.' : '';
+      }
+    }
+    return `${pauseNote}${tgNote}`;
   }
 
   if (toolKey === 'schedule_followup_task') {
@@ -94,6 +177,16 @@ export async function executeRealToolAction(input: RealToolExecutionInput): Prom
   }
 
   if (toolKey === 'web_capture_lead_form') {
+    if (!dryRun && input.sourceConnection && input.targetRecipientId) {
+      await updateCustomerSlots({
+        userId: input.user.id,
+        connectionId: input.sourceConnection.id,
+        channelFamily: 'website-widget',
+        customerId: input.targetRecipientId,
+        slots: { tags: ['lead_form_sent'] },
+        stage: 'collecting_info',
+      });
+    }
     return `Đã kích hoạt thẻ thu SĐT/Email trên Website Widget: "${String(args.promptText || 'Để lại SĐT để nhận báo giá')}"`;
   }
 

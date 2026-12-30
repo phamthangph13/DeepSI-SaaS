@@ -175,7 +175,10 @@ export async function POST(request: Request) {
       customerName: zaloCustomerName,
       templateOverride: activeTemplate,
       dryRun: false,
+      webhookAutoDeliversReply: true,
+      autoCompact: true,
     });
+    if (orch.skippedByHumanPause) return;
 
     const sendRes = await sendZaloCustomerMessage({
       userId: senderId,

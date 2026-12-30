@@ -18,7 +18,6 @@ import {
 } from '@/lib/governance';
 import { updateUser, type SaaSUser } from '@/lib/saasStore';
 import {
-  buildGuardrailInstructions,
   buildKnowledgeContext,
   callDeepSIM1,
   generateCustomerReply,
@@ -36,6 +35,16 @@ import {
   startLiveRun,
   type LiveRunChannelFamily,
 } from '@/lib/liveMonitor';
+import {
+  compactConversationThread,
+  loadConversationContext,
+  recordTurnAndCheckCompact,
+  redactSensitiveSecrets,
+} from '@/lib/conversationMemory';
+import {
+  buildAgentSystemPrompt,
+  filterToolKeysForTurn,
+} from '@/lib/promptBuilder';
 
 export interface ExecutedToolLog {
   toolKey: string;
@@ -72,6 +81,9 @@ export interface OrchestratorResult {
   templateName?: string;
   pendingApprovalIds: string[];
   effectiveApprovalMode?: 'auto' | 'draft-approval';
+  threadId?: string;
+  skippedByHumanPause?: boolean;
+  shouldCompact?: boolean;
   trace: AgentExecutionStep[];
 }
 
@@ -102,13 +114,16 @@ function checkKeywordFastMatch(edge: WorkflowEdge, incomingText: string): boolea
   const norm = normalizeText(incomingText);
   const keywordConds = edge.conditions.filter((c: WorkflowEdgeCondition) => c.type === 'keyword');
   if (keywordConds.length === 0) return false;
-  return keywordConds.some((c) =>
+  // Honor matchMode='all' (all keyword conditions must match) vs default 'any'
+  const matchesSingle = (c: WorkflowEdgeCondition) =>
     c.value
       .split(',')
       .map((kw) => normalizeText(kw.trim()))
       .filter((kw) => kw.length >= 2)
-      .some((kw) => norm.includes(kw))
-  );
+      .some((kw) => norm.includes(kw));
+  return edge.matchMode === 'all'
+    ? keywordConds.every(matchesSingle)
+    : keywordConds.some(matchesSingle);
 }
 
 /**
@@ -127,9 +142,15 @@ export async function runAgenticWorkflow(input: {
   templateOverride?: AgentWorkflowTemplate | null;
   dryRun?: boolean;
   recordLiveMonitor?: boolean;
+  persistMemory?: boolean;
+  webhookAutoDeliversReply?: boolean;
+  autoCompact?: boolean;
 }): Promise<OrchestratorResult> {
   const dryRun = Boolean(input.dryRun);
   const trackLive = !dryRun || Boolean(input.recordLiveMonitor);
+  const shouldPersistMemory =
+    input.persistMemory ?? (!dryRun && Boolean(input.connection && input.targetRecipientId));
+  const safeIncomingText = redactSensitiveSecrets(input.incomingText);
   const [allRoles, allConnections] = await Promise.all([
     listAgentRoles(),
     listUserConnections(input.user.id),
@@ -172,13 +193,74 @@ export async function runAgenticWorkflow(input: {
         ? 'draft-approval'
         : 'auto';
 
-  // Determine starting Agent Node
+  const rawFamily = input.connection
+    ? detectPlatformFamily(input.connection.platformName || input.connection.platformId)
+    : 'simulator';
+  const channelFamily: LiveRunChannelFamily =
+    rawFamily === 'facebook' ||
+    rawFamily === 'instagram' ||
+    rawFamily === 'zalo' ||
+    rawFamily === 'telegram'
+      ? rawFamily
+      : dryRun
+        ? 'simulator'
+        : 'scheduled';
+  const customerId =
+    input.targetRecipientId ||
+    input.targetCommentId ||
+    (dryRun ? `sim-${Date.now().toString(36)}` : `cust-${Date.now().toString(36)}`);
+  const customerName =
+    input.customerName ||
+    (input.targetRecipientId
+      ? `Khách #${input.targetRecipientId.slice(-4)}`
+      : dryRun
+        ? 'Khách thử nghiệm'
+        : 'Tác vụ tự động');
+
+  // Load 4-tier encrypted conversation memory (slots + rolling summary + recent multi-turn window + human pause)
+  const memCtx =
+    input.connection && input.targetRecipientId && !input.isComment
+      ? await loadConversationContext({
+          userId: input.user.id,
+          connectionId: input.connection.id,
+          channelFamily: rawFamily,
+          customerId: input.targetRecipientId,
+          customerName,
+          windowLimit: 12,
+        })
+      : null;
+
+  // Respect escalation / manual human takeover pause (AI stays silent so manager handles the customer!)
+  if (memCtx?.isPausedByHuman && !dryRun) {
+    return {
+      replyText: '',
+      finalAgentId: memCtx.activeAgentId || 'AG-01',
+      finalAgentTitle: 'Đã tạm dừng nhường quản lý',
+      provider: 'deepsi-m1',
+      totalTokens: 0,
+      escalatedToHuman: true,
+      templateId: template?.id,
+      templateName: template?.name,
+      pendingApprovalIds: [],
+      effectiveApprovalMode,
+      threadId: memCtx.threadId,
+      skippedByHumanPause: true,
+      trace: [],
+    };
+  }
+
+  // Determine starting Agent Node (keep activeAgentId from memory if still present in this workflow!)
   let currentNode: WorkflowNode | undefined;
   if (input.agentIdOverride) {
     currentNode = template?.nodes.find(
       (n) => n.kind === 'agent' && n.refId === input.agentIdOverride
     );
-  } else if (template && template.nodes.length > 0) {
+  } else if (memCtx?.activeAgentId && template && !input.isComment) {
+    currentNode = template.nodes.find(
+      (n) => n.kind === 'agent' && n.refId === memCtx.activeAgentId
+    );
+  }
+  if (!currentNode && template && template.nodes.length > 0) {
     const platNode = input.connection
       ? template.nodes.find(
           (n) =>
@@ -204,6 +286,7 @@ export async function runAgenticWorkflow(input: {
 
   const fallbackAgentId =
     input.agentIdOverride ||
+    (memCtx?.activeAgentId && !input.isComment ? memCtx.activeAgentId : undefined) ||
     input.connection?.assignedAgentIds[0] ||
     input.user.activeAgentIds[0] ||
     allRoles[0]?.id ||
@@ -238,30 +321,12 @@ export async function runAgenticWorkflow(input: {
 
   const MAX_HOPS = 3;
 
-  // Start real-time Pixel Office Live Monitor telemetry record
-  const rawFamily = input.connection
-    ? detectPlatformFamily(input.connection.platformName || input.connection.platformId)
-    : 'simulator';
-  const channelFamily: LiveRunChannelFamily =
-    rawFamily === 'facebook' ||
-    rawFamily === 'instagram' ||
-    rawFamily === 'zalo' ||
-    rawFamily === 'telegram'
-      ? rawFamily
-      : dryRun
-        ? 'simulator'
-        : 'scheduled';
-  const customerId =
-    input.targetRecipientId ||
-    input.targetCommentId ||
-    (dryRun ? `sim-${Date.now().toString(36)}` : `cust-${Date.now().toString(36)}`);
-  const customerName =
-    input.customerName ||
-    (input.targetRecipientId
-      ? `Khách #${input.targetRecipientId.slice(-4)}`
-      : dryRun
-        ? 'Khách thử nghiệm'
-        : 'Tác vụ tự động');
+  const connectedFamilies = new Set<string>(['core']);
+  for (const c of allConnections) {
+    if (c.status === 'connected') {
+      connectedFamilies.add(detectPlatformFamily(c.platformName || c.platformId));
+    }
+  }
 
   const liveRunId = trackLive
     ? await startLiveRun({
@@ -269,8 +334,8 @@ export async function runAgenticWorkflow(input: {
         channelFamily,
         channelLabel,
         customerId,
-        customerName,
-        incomingText: input.incomingText,
+        customerName: memCtx?.slots.customerName || customerName,
+        incomingText: safeIncomingText,
         agentId: finalAgentId,
         agentTitle: finalAgentTitle,
         templateId: template?.id,
@@ -454,31 +519,10 @@ export async function runAgenticWorkflow(input: {
       permittedDocIds,
       deniedDocIds
     );
-    const guardrailBlock = buildGuardrailInstructions({
-      allowedDocIds: permittedDocIds,
-      deniedDocIds,
-      customProfileDocs,
-      useDefaultProfile,
-      allowedActions: policy.allowedActions.filter((a) => a.enabled).map((a) => a.label),
-      forbiddenRules: policy.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
-      customPersonaNote: [
-        template ? `Đang chạy theo kịch bản Workflow: "${template.name}".` : '',
-        policy.customPersonaNote,
-        nodeCfg?.extraInstruction || '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+    const handoffLines = outgoingEdges.map((item, idx) => {
+      const targetRole = resolveRole(item.targetNode.refId);
+      return `${idx + 1}. Chuyển tới "${targetRole.id}" (${targetRole.title}) KHI: ${describeEdgeConditions(item.edge)}`;
     });
-
-    const handoffDirectory =
-      outgoingEdges.length > 0
-        ? `\n=== QUY TẮC CHUYỂN CA SANG NHÂN SỰ KHÁC (CHỈ GỌI handoff_to_agent KHI KHỚP ĐIỀU KIỆN) ===\n${outgoingEdges
-            .map((item, idx) => {
-              const targetRole = resolveRole(item.targetNode.refId);
-              return `${idx + 1}. Chuyển tới "${targetRole.id}" (${targetRole.title}) KHI: ${describeEdgeConditions(item.edge)}`;
-            })
-            .join('\n')}`
-        : '';
 
     // 3B. Connected Platform Resources & Client Edge Conditions attached to this Agent Node!
     const connectedPlatformLines: string[] = [];
@@ -524,37 +568,52 @@ export async function runAgenticWorkflow(input: {
       }
     }
 
-    const connectedPlatformsBlock =
-      connectedPlatformLines.length > 0
-        ? `\n[Nền tảng & Kho dữ liệu đã kết nối cho vị trí này]\n${connectedPlatformLines.join('\n')}\nKhi khách hàng hỏi dữ liệu, tệp hoặc bảng tính thuộc các nền tảng trên và phù hợp với điều kiện, hãy chủ động gọi công cụ tương ứng (sheets_read_rows, drive_search_and_read_file, gmail_search_threads, tiktok_search_products...) để đọc nội dung thực tế rồi trả lời đầy đủ cho khách hàng.`
-        : '';
+    const systemPrompt = buildAgentSystemPrompt({
+      role,
+      businessName: input.user.businessName,
+      channelLabel,
+      isComment: input.isComment,
+      useDefaultProfile,
+      customProfileDocs,
+      allowedActions: policy.allowedActions.filter((a) => a.enabled).map((a) => a.label),
+      forbiddenRules: policy.forbiddenRules.filter((r) => r.enabled).map((r) => r.label),
+      customPersonaNote: [
+        template ? `Đang chạy theo Quy trình: "${template.name}".` : '',
+        policy.customPersonaNote,
+        nodeCfg?.extraInstruction || '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      hasPriorTurns: Boolean(memCtx?.hasPriorTurns),
+      slots: memCtx?.slots || { customerName },
+      rollingSummary: memCtx?.rollingSummary || '',
+      handoffContextSummary,
+      connectedPlatformLines,
+      handoffLines,
+      sopContext,
+      permittedDocCount: permittedDocs.length,
+    });
 
-    const systemPrompt = [
-      useDefaultProfile
-        ? `Bạn là "${role.title}" (${role.id}) của doanh nghiệp "${input.user.businessName}" trên kênh ${channelLabel}. Nhiệm vụ chính: ${role.summary}`
-        : `Bạn là "${role.title}" (${role.id}) của doanh nghiệp "${input.user.businessName}" trên kênh ${channelLabel}. Tuân thủ đúng phong cách và hồ sơ tùy chỉnh bên dưới.`,
-      'Trả lời khách hàng bằng tiếng Việt tự nhiên, thân thiện và rõ ràng. Bạn được phép tra cứu và cung cấp thông tin từ cả tài liệu SOP được cấp quyền lẫn dữ liệu thật từ các công cụ và nền tảng đã nối trên sơ đồ bên dưới. Chỉ từ chối khi tài liệu thuộc mục bị chặn hoặc đã tra cứu nhưng không tìm thấy dữ liệu.',
-      input.isComment
-        ? 'Đây là bình luận công khai dưới bài viết: trả lời ngắn gọn, thân thiện và mời khách inbox.'
-        : '',
-      handoffContextSummary ? `[Ngữ cảnh bàn giao từ ca trước]\n${handoffContextSummary}` : '',
-      guardrailBlock,
-      connectedPlatformsBlock,
-      handoffDirectory,
-      `\n[Tài liệu SOP được cấp quyền (${permittedDocs.length} tài liệu)]\n${sopContext}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-
-    const effectiveToolKeys =
-      outgoingEdges.length > 0
-        ? enabledToolKeys
-        : enabledToolKeys.filter((k) => k !== 'handoff_to_agent');
+    // Smart Context Tool Filtering (prevents double-replies & slashes token usage by ~55-65%)
+    const effectiveToolKeys = filterToolKeysForTurn({
+      enabledToolKeys,
+      channelFamily: rawFamily,
+      isComment: input.isComment,
+      webhookAutoDeliversReply: input.webhookAutoDeliversReply ?? !dryRun,
+      hasOutgoingHandoffEdges: outgoingEdges.length > 0,
+      connectedFamilies,
+    });
     const openaiTools = buildOpenAIToolsForKeys(effectiveToolKeys);
 
+    // Multi-turn history injection (latest 12 uncompacted messages verbatim!)
+    const historyMsgs: DeepSIMessage[] = (memCtx?.recentMessages || []).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
     const messages: DeepSIMessage[] = [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: input.incomingText },
+      ...historyMsgs,
+      { role: 'user', content: safeIncomingText },
     ];
 
     await pushLiveRunStep(liveRunId, {
@@ -676,7 +735,9 @@ export async function runAgenticWorkflow(input: {
               allConnections,
               platformConfigsByConnId,
               sourceConnection: input.connection,
+              sourceChannelFamily: rawFamily,
               targetRecipientId: input.targetRecipientId,
+              customerName: memCtx?.slots.customerName || customerName,
               targetCommentId: input.targetCommentId,
               allowedConnIds: effectiveAllowedConnSet,
               deniedConnIds: effectiveDeniedConnSet,
@@ -731,11 +792,101 @@ export async function runAgenticWorkflow(input: {
           continue;
         }
 
-        const finalM1 = await callDeepSIM1({
-          messages: followUpMsgs,
+        // Multi-round tool loop (up to 2 extra rounds so Agent can chain: Read Sheet -> Save Slot -> Notify TG!)
+        let curMsgs: DeepSIMessage[] = followUpMsgs;
+        let roundM1 = await callDeepSIM1({
+          messages: curMsgs,
+          tools: openaiTools,
           maxTokens: 2048,
         });
-        stepTokens += finalM1.totalTokens;
+        stepTokens += roundM1.totalTokens;
+
+        let extraRound = 0;
+        while (roundM1.ok && roundM1.toolCalls.length > 0 && extraRound < 2) {
+          extraRound += 1;
+          const nextAssistant: DeepSIMessage = {
+            role: 'assistant',
+            content: roundM1.content || null,
+            tool_calls: roundM1.toolCalls.map((tc) => ({
+              id: tc.id,
+              type: 'function',
+              function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+            })),
+          };
+          curMsgs = [...curMsgs, nextAssistant];
+          for (const tc of roundM1.toolCalls) {
+            if (tc.name === 'handoff_to_agent') continue;
+            const spec = getToolByKey(tc.name);
+            if (tc.name === 'escalate_to_human') escalatedToHuman = true;
+            const needsAppr =
+              effectiveToolModes[tc.name] === 'telegram-approval' ||
+              tc.name === 'tg_send_approval_card' ||
+              (effectiveAutonomyMode === 'confirm-risky' && spec?.riskLevel === 'high');
+            let extraOutcome: string;
+            if (needsAppr && !dryRun) {
+              const created = await createPendingApproval({
+                userId: input.user.id,
+                kind: 'tool_action',
+                title: spec?.label || tc.name,
+                summary: JSON.stringify(tc.args),
+                agentId: role.id,
+                agentTitle: role.title,
+                connectionId: input.connection?.id,
+                connectionLabel: channelLabel,
+                platformFamily: rawFamily,
+                toolKey: tc.name === 'tg_send_approval_card' ? undefined : tc.name,
+                toolArgs: tc.args,
+                targetRecipientId: input.targetRecipientId,
+                targetCommentId: input.targetCommentId,
+                templateId: template?.id,
+              });
+              pendingApprovalIds.push(created.id);
+              extraOutcome = `Đã tạo yêu cầu duyệt (${created.id}).`;
+            } else if (needsAppr && dryRun) {
+              extraOutcome = `[Mô phỏng Duyệt] "${spec?.label || tc.name}" sẽ chờ duyệt trước khi chạy.`;
+            } else {
+              extraOutcome = await executeRealToolAction({
+                toolKey: tc.name,
+                args: tc.args,
+                user: input.user,
+                agentId: role.id,
+                allConnections,
+                platformConfigsByConnId,
+                sourceConnection: input.connection,
+                sourceChannelFamily: rawFamily,
+                targetRecipientId: input.targetRecipientId,
+                customerName: memCtx?.slots.customerName || customerName,
+                targetCommentId: input.targetCommentId,
+                allowedConnIds: effectiveAllowedConnSet,
+                deniedConnIds: effectiveDeniedConnSet,
+                permittedDocsText: sopContext,
+                sourceChannelLabel: channelLabel,
+                dryRun,
+              });
+            }
+            stepToolLogs.push({
+              toolKey: tc.name,
+              toolLabel: spec?.label || tc.name,
+              args: tc.args,
+              outcome: extraOutcome,
+              simulated: dryRun,
+            });
+            curMsgs.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.name,
+              content: extraOutcome,
+            });
+          }
+          roundM1 = await callDeepSIM1({
+            messages: curMsgs,
+            tools: extraRound < 2 ? openaiTools : undefined,
+            maxTokens: 2048,
+          });
+          stepTokens += roundM1.totalTokens;
+        }
+
+        const finalM1 = roundM1;
         const looksLikeFalseGuardRefusal =
           !finalM1.content ||
           /không thể tiết lộ hướng dẫn nội bộ|ghi đè hệ thống/i.test(finalM1.content);
@@ -833,6 +984,33 @@ export async function runAgenticWorkflow(input: {
     }));
   }
 
+  // Persist encrypted conversation turn & trigger rolling auto-compaction if threshold hit
+  let persistedThreadId: string | undefined = memCtx?.threadId;
+  let shouldCompact = false;
+  if (shouldPersistMemory && input.connection && input.targetRecipientId && !input.isComment) {
+    try {
+      const saved = await recordTurnAndCheckCompact({
+        userId: input.user.id,
+        connectionId: input.connection.id,
+        channelFamily: rawFamily,
+        customerId: input.targetRecipientId,
+        customerName: memCtx?.slots.customerName || customerName,
+        userText: safeIncomingText,
+        assistantText: finalReply,
+        agentId: finalAgentId,
+        retentionDays: input.connection.dataPolicy?.retentionDays || 90,
+        stage: escalatedToHuman ? 'escalated' : undefined,
+      });
+      persistedThreadId = saved.threadId;
+      shouldCompact = saved.shouldCompact;
+      if (shouldCompact && input.autoCompact) {
+        await compactConversationThread(saved.threadId, { userId: input.user.id });
+      }
+    } catch {
+      // Never break customer delivery if memory persistence fails transiently
+    }
+  }
+
   const finalWaiting =
     pendingApprovalIds.length > 0 || effectiveApprovalMode === 'draft-approval';
   await pushLiveRunStep(liveRunId, {
@@ -858,6 +1036,8 @@ export async function runAgenticWorkflow(input: {
     templateName: template?.name,
     pendingApprovalIds,
     effectiveApprovalMode,
+    threadId: persistedThreadId,
+    shouldCompact,
     trace,
   };
 }

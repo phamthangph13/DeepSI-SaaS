@@ -266,7 +266,10 @@ export async function POST(request: Request) {
               customerName: igCustomerName,
               templateOverride: activeTemplate,
               dryRun: draftOnly,
+              webhookAutoDeliversReply: true,
+              autoCompact: true,
             });
+            if (orch.skippedByHumanPause) continue;
             const aiReply = {
               text: orch.replyText,
               provider: orch.provider,
@@ -393,6 +396,7 @@ export async function POST(request: Request) {
               customerName: igCommenterName,
               templateOverride: activeTemplate,
               dryRun: draftOnly,
+              webhookAutoDeliversReply: true,
             });
             const aiReply = {
               text: orch.replyText,
@@ -622,7 +626,10 @@ export async function POST(request: Request) {
             customerName: fbCustomerName,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
+            webhookAutoDeliversReply: true,
+            autoCompact: true,
           });
+          if (orch.skippedByHumanPause) continue;
           const aiReply = {
             text: orch.replyText,
             provider: orch.provider,
@@ -764,6 +771,7 @@ export async function POST(request: Request) {
             customerName: fbCommenterName,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
+            webhookAutoDeliversReply: true,
           });
           const aiReply = {
             text: orch.replyText,

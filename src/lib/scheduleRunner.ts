@@ -1,4 +1,5 @@
 import {
+  findActiveTemplateForConnection,
   getAgentPolicy,
   getStoredConnectionWithTokens,
   listAgentRoles,
@@ -11,6 +12,7 @@ import {
   computeNextRunAt,
   detectPlatformFamily,
   type AgentScheduledTask,
+  type WorkflowPlatformNodeConfig,
 } from '@/lib/governance';
 import type { SaaSUser } from '@/lib/saasStore';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
@@ -132,8 +134,17 @@ Hãy thực hiện đúng nhiệm vụ theo Hồ sơ Custom & tài liệu SOP đ
     });
     deliveryOutcome = `Đã lưu vào Hàng đợi Duyệt (${createdApr.id}) chờ xác nhận trước khi gửi/đăng.`;
   } else if (conn && conn.status === 'connected') {
-    // Real live delivery based on target platform family!
-    const emptyCfgMap = new Map();
+    // Load real Canvas platformConfigs from running workflow so scheduled tasks honor Sheets/Drive/Gmail scopes!
+    const platformCfgMap = new Map<string, WorkflowPlatformNodeConfig>();
+    const activeTpl = await findActiveTemplateForConnection(user.id, conn.id);
+    if (activeTpl) {
+      for (const n of activeTpl.nodes) {
+        if (n.kind === 'platform' && n.platformConfig) {
+          platformCfgMap.set(n.refId, n.platformConfig);
+        }
+      }
+    }
+    const emptyCfgMap = platformCfgMap;
     if (family === 'facebook' && task.taskType === 'auto_post') {
       if (conn.channelPermissions?.auto_post_feed === false) {
         finalStatus = 'draft_pending';

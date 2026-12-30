@@ -254,7 +254,10 @@ export async function POST(
       customerName: fromName,
       templateOverride: activeTemplate,
       dryRun: false,
+      webhookAutoDeliversReply: true,
+      autoCompact: true,
     });
+    if (orch.skippedByHumanPause) return;
 
     const sent = await sendTelegramMessage({
       botToken,

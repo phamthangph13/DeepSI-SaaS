@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   ShieldCheck,
   XCircle,
+  Brain,
 } from 'lucide-react';
 import { PixelAgentAvatar } from '@/components/shared/PixelAgentAvatar';
 import { PlatformLogo } from '@/components/shared/PlatformLogo';
@@ -31,6 +32,7 @@ import {
 } from '@/components/workspace/TemplateScopeModal';
 import { AgenticWorkflowSimulator } from '@/components/workspace/AgenticWorkflowSimulator';
 import { PixelLiveMonitorOffice } from '@/components/workspace/PixelLiveMonitorOffice';
+import { ConversationMemoryPanel } from '@/components/workspace/ConversationMemoryPanel';
 import type {
   AgentWorkflowTemplate,
   DynamicAgentRole,
@@ -41,7 +43,7 @@ import type { PendingApprovalDoc } from '@/lib/approvals';
 
 export default function WorkspaceRunTemplatesPage() {
   const { user } = useWorkspace();
-  const [activeTab, setActiveTab] = useState<'templates' | 'monitor' | 'simulator' | 'approvals'>('templates');
+  const [activeTab, setActiveTab] = useState<'templates' | 'monitor' | 'simulator' | 'approvals' | 'memory'>('templates');
   const [scopeEditingTpl, setScopeEditingTpl] = useState<AgentWorkflowTemplate | null>(null);
   const [templates, setTemplates] = useState<AgentWorkflowTemplate[]>([]);
   const [agents, setAgents] = useState<DynamicAgentRole[]>([]);
@@ -329,6 +331,18 @@ export default function WorkspaceRunTemplatesPage() {
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('memory')}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'memory'
+              ? 'bg-[#0284C7] text-white'
+              : 'text-[#475569] hover:text-[#0F172A]'
+          }`}
+        >
+          <Brain className="h-3.5 w-3.5" />
+          <span>Bộ nhớ Khách</span>
+        </button>
       </div>
 
       {notice && (
@@ -349,6 +363,8 @@ export default function WorkspaceRunTemplatesPage() {
         <PixelLiveMonitorOffice templates={templates} connections={connections} />
       ) : activeTab === 'simulator' ? (
         <AgenticWorkflowSimulator templates={templates} connections={connections} />
+      ) : activeTab === 'memory' ? (
+        <ConversationMemoryPanel />
       ) : activeTab === 'approvals' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left: Real Pending Approvals Queue (1-Click Approve & Execute) */}
