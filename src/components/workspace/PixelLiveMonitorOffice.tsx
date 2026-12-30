@@ -263,6 +263,7 @@ interface AgentSpriteRuntime {
 }
 
 interface CustomerSpriteRuntime {
+  customerKey: string;
   runId: string;
   customerId: string;
   customerName: string;
@@ -472,27 +473,38 @@ export function PixelLiveMonitorOffice({
     activeStationsRef.current = activeStations;
     handoffLinksRef.current = handoffLinks;
 
-    // 2. Sync Pixel Customers (up to 5 concurrent customers at Reception!)
-    const activeCustomerRuns = displayedRuns.slice(0, 5);
-    const activeRunIds = new Set(activeCustomerRuns.map((r) => r.id));
+    // 2. Sync Pixel Customers strictly deduplicated by unique customerKey (channelFamily:customerId)
+    const uniqueByCustomer: AgentLiveRunDoc[] = [];
+    const seenCustKeys = new Set<string>();
+    for (const r of displayedRuns) {
+      const ck = `${r.channelFamily}:${r.customerId}`;
+      if (seenCustKeys.has(ck)) continue;
+      seenCustKeys.add(ck);
+      uniqueByCustomer.push(r);
+      if (uniqueByCustomer.length >= 5) break;
+    }
+    const activeCustKeys = new Set(uniqueByCustomer.map((r) => `${r.channelFamily}:${r.customerId}`));
 
     // Mark departed customers as leaving toward doorway
     customersRef.current.forEach((c) => {
-      if (!activeRunIds.has(c.runId) && !c.leaving) {
+      if (!activeCustKeys.has(c.customerKey) && !c.leaving) {
         c.leaving = true;
         c.bubble = '';
         c.waypoints = [{ x: CUSTOMER_ENTRANCE.x, y: CUSTOMER_ENTRANCE.y }];
       }
     });
 
-    // Spawn or update active customers
-    activeCustomerRuns.forEach((run, idx) => {
+    // Spawn or update active customers in place (same customer = same pixel person!)
+    uniqueByCustomer.forEach((run, idx) => {
+      const ck = `${run.channelFamily}:${run.customerId}`;
       const spot = CUSTOMER_QUEUE_SPOTS[idx % CUSTOMER_QUEUE_SPOTS.length];
-      const existing = customersRef.current.find((c) => c.runId === run.id);
+      const existing = customersRef.current.find((c) => c.customerKey === ck);
       const shortQ = `${run.incomingText.slice(0, 34)}${run.incomingText.length > 34 ? '…' : ''}`;
       const replied = run.stage === 'replied' || run.status === 'completed';
 
       if (existing) {
+        existing.runId = run.id;
+        existing.customerName = run.customerName;
         existing.leaving = false;
         existing.replied = replied;
         existing.bubble = replied ? 'Đã nhận phản hồi ✓' : shortQ;
@@ -501,6 +513,7 @@ export function PixelLiveMonitorOffice({
         }
       } else {
         customersRef.current.push({
+          customerKey: ck,
           runId: run.id,
           customerId: run.customerId,
           customerName: run.customerName,
@@ -900,6 +913,8 @@ export function PixelLiveMonitorOffice({
       const drawList: Renderable[] = [];
 
       agentsRef.current.forEach((rt) => {
+        // Only render Pixel Agents who are on-duty in a running Template (or actively replaying/working)
+        if (!rt.isOnline && rt.state === 'offline') return;
         drawList.push({
           y: rt.y,
           draw: () => {
@@ -924,7 +939,7 @@ export function PixelLiveMonitorOffice({
               facing: rt.facing,
               isMoving: rt.isMoving,
               working: rt.state === 'working',
-              dimmed: !rt.isOnline && rt.state === 'offline',
+              dimmed: false,
               highlightColor: hl,
               globalTick: tick,
             });
@@ -971,14 +986,16 @@ export function PixelLiveMonitorOffice({
               highlightColor: c.replied ? '#059669' : '#7C3AED',
               globalTick: tick,
             });
-            // Channel Badge Pill under customer
+            // Channel Badge Pill under customer (shows real customer name cleanly)
             const chMeta = CHANNEL_BADGES[c.channelFamily] || CHANNEL_BADGES.facebook;
             ctx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            const label = `${chMeta.short}·${c.customerName.slice(0, 8)}`;
-            const tw = ctx.measureText(label).width + 12;
-            const lx = Math.round(c.x) * PX;
+            const cleanName =
+              c.customerName.length > 16 ? `${c.customerName.slice(0, 15)}…` : c.customerName;
+            const label = `${chMeta.short} · ${cleanName}`;
+            const tw = ctx.measureText(label).width + 14;
+            const lx = Math.max(tw / 2 + 6, Math.min(134 * PX - tw / 2, Math.round(c.x) * PX));
             const ly = (Math.round(c.y) + 7) * PX;
             ctx.fillStyle = chMeta.color;
             ctx.fillRect(lx - tw / 2, ly - 8, tw, 16);
@@ -990,12 +1007,12 @@ export function PixelLiveMonitorOffice({
 
       drawList.sort((a, b) => a.y - b.y).forEach((item) => item.draw());
 
-      // Speech bubbles on top layer
+      // Speech bubbles on top layer (offset customer bubble slightly left & agent slightly right so they never collide)
       customersRef.current.forEach((c) => {
         if (c.bubble && !c.leaving) {
           drawSpeechBubble(
             Math.round(c.x) * PX,
-            (Math.round(c.y) - 16) * PX,
+            (Math.round(c.y) - 18) * PX,
             c.bubble,
             c.replied ? '#059669' : '#7C3AED'
           );
@@ -1005,7 +1022,7 @@ export function PixelLiveMonitorOffice({
         if (rt.bubble) {
           drawSpeechBubble(
             Math.round(rt.x) * PX,
-            (Math.round(rt.y) - 16) * PX,
+            (Math.round(rt.y) - 34) * PX,
             rt.bubble,
             rt.state === 'waiting_approval' ? '#D97706' : '#0284C7'
           );
@@ -1043,10 +1060,11 @@ export function PixelLiveMonitorOffice({
         return;
       }
     }
-    // Check Agents
+    // Check Agents (only on-duty or active agents shown in office)
     let bestId: string | null = null;
     let bestDist = 28;
     for (const a of agentsRef.current) {
+      if (!a.isOnline && a.state === 'offline') continue;
       const d = Math.hypot(a.x - clickX, a.y - clickY);
       if (d < bestDist) {
         bestDist = d;
@@ -1088,7 +1106,10 @@ export function PixelLiveMonitorOffice({
     }
   };
 
-  const agentCards = payload?.agentCards || [];
+  const agentCards = useMemo(() => {
+    const raw = payload?.agentCards || [];
+    return [...raw].sort((a, b) => Number(b.isOnline) - Number(a.isOnline));
+  }, [payload]);
   const recentRuns = payload?.recentRuns || [];
   const workingCount = agentCards.filter((a) => a.state === 'working').length;
   const onlineCount = agentCards.filter((a) => a.isOnline).length;

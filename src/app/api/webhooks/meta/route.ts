@@ -18,6 +18,67 @@ import { createPendingApproval } from '@/lib/approvals';
 
 export const maxDuration = 60;
 
+const metaNameCache = new Map<string, { name: string; ts: number }>();
+
+async function resolveMetaSenderName(input: {
+  senderId: string;
+  pageId?: string;
+  accessToken: string;
+  graphHost?: string;
+  isInstagram?: boolean;
+}): Promise<string> {
+  const cacheKey = `${input.isInstagram ? 'ig' : 'fb'}:${input.senderId}`;
+  const cached = metaNameCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 6 * 60 * 60 * 1000) {
+    return cached.name;
+  }
+
+  const host = input.graphHost || 'graph.facebook.com';
+  const fallback = `Khách #${input.senderId.slice(-4)}`;
+
+  try {
+    // 1. Direct PSID / IG user profile lookup
+    const fields = input.isInstagram ? 'name,username' : 'first_name,last_name,name';
+    const profileRes = await fetch(
+      `https://${host}/v21.0/${encodeURIComponent(input.senderId)}?fields=${fields}&access_token=${encodeURIComponent(input.accessToken)}`,
+      { signal: AbortSignal.timeout(2500) }
+    );
+    if (profileRes.ok) {
+      const p = await profileRes.json().catch(() => ({}));
+      const fullName =
+        (typeof p.name === 'string' && p.name.trim()) ||
+        [p.first_name, p.last_name].filter((x): x is string => typeof x === 'string' && x.trim().length > 0).join(' ').trim() ||
+        (typeof p.username === 'string' && p.username.trim() ? `@${p.username.trim()}` : '');
+      if (fullName) {
+        metaNameCache.set(cacheKey, { name: fullName, ts: Date.now() });
+        return fullName;
+      }
+    }
+
+    // 2. Fallback for Facebook Messenger: query conversations filtered by user_id to read participant.name
+    if (!input.isInstagram && input.pageId) {
+      const convRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(input.pageId)}/conversations?user_id=${encodeURIComponent(input.senderId)}&fields=participants&access_token=${encodeURIComponent(input.accessToken)}`,
+        { signal: AbortSignal.timeout(2500) }
+      );
+      if (convRes.ok) {
+        const cj = await convRes.json().catch(() => ({}));
+        const participants: Array<{ id?: string; name?: string }> =
+          cj?.data?.[0]?.participants?.data || [];
+        const matched = participants.find((pt) => String(pt.id) === input.senderId && pt.name);
+        if (matched?.name) {
+          metaNameCache.set(cacheKey, { name: matched.name.trim(), ts: Date.now() });
+          return matched.name.trim();
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback if Meta profile fetch times out
+  }
+
+  return fallback;
+}
+
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const secrets = [
     process.env.FACEBOOK_APP_SECRET?.trim(),
@@ -190,12 +251,19 @@ export async function POST(request: Request) {
               continue;
             }
 
+            const igCustomerName = await resolveMetaSenderName({
+              senderId,
+              accessToken: igAccessToken,
+              graphHost: igGraphHost,
+              isInstagram: true,
+            });
             const orch = await runAgenticWorkflow({
               user,
               connection: conn,
               incomingText: text,
               isComment: false,
               targetRecipientId: senderId,
+              customerName: igCustomerName,
               templateOverride: activeTemplate,
               dryRun: draftOnly,
             });
@@ -309,11 +377,20 @@ export async function POST(request: Request) {
 
             if (!canPublicReply && !canCommentToDm) continue;
 
+            const igCommenterName =
+              (typeof val.from?.username === 'string' && val.from.username.trim()
+                ? `@${val.from.username.trim()}`
+                : typeof val.from?.name === 'string' && val.from.name.trim()
+                  ? val.from.name.trim()
+                  : undefined);
             const orch = await runAgenticWorkflow({
               user,
               connection: conn,
               incomingText: commentText,
               isComment: true,
+              targetRecipientId: fromId || undefined,
+              targetCommentId: commentId,
+              customerName: igCommenterName,
               templateOverride: activeTemplate,
               dryRun: draftOnly,
             });
@@ -530,12 +607,19 @@ export async function POST(request: Request) {
             continue;
           }
 
+          const fbCustomerName = await resolveMetaSenderName({
+            senderId,
+            pageId,
+            accessToken: pageAccessToken,
+            isInstagram: false,
+          });
           const orch = await runAgenticWorkflow({
             user,
             connection: conn,
             incomingText: text,
             isComment: false,
             targetRecipientId: senderId,
+            customerName: fbCustomerName,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
           });
@@ -666,12 +750,18 @@ export async function POST(request: Request) {
             continue;
           }
 
+          const fbCommenterName =
+            typeof val.from?.name === 'string' && val.from.name.trim()
+              ? val.from.name.trim()
+              : undefined;
           const orch = await runAgenticWorkflow({
             user,
             connection: conn,
             incomingText: commentText,
             isComment: true,
+            targetRecipientId: fromId || undefined,
             targetCommentId: commentId,
+            customerName: fbCommenterName,
             templateOverride: activeTemplate,
             dryRun: draftOnly,
           });

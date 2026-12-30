@@ -22,23 +22,29 @@ export async function GET() {
   ]);
 
   const nowMs = Date.now();
-  const activeRuns = runs.filter(
+  const recentWindowRuns = runs.filter(
     (r) =>
       r.status === 'running' ||
       r.status === 'waiting_approval' ||
       nowMs - new Date(r.updatedAt).getTime() <= 45_000
   );
 
-  // Determine which agents are assigned to at least 1 running template
+  // Deduplicate activeRuns strictly by unique customer (channelFamily + customerId), keeping latest run
+  const seenCustomers = new Set<string>();
+  const activeRuns = recentWindowRuns.filter((r) => {
+    const key = `${r.channelFamily}:${r.customerId}`;
+    if (seenCustomers.has(key)) return false;
+    seenCustomers.add(key);
+    return true;
+  });
+
+  // Strictly count ONLY agents that are present inside at least 1 RUNNING template
   const runningTemplates = templates.filter((t) => t.isRunning);
   const onlineAgentIds = new Set<string>();
   for (const tpl of runningTemplates) {
     for (const n of tpl.nodes) {
       if (n.kind === 'agent') onlineAgentIds.add(n.refId);
     }
-  }
-  for (const id of auth.user.activeAgentIds || []) {
-    if (runningTemplates.length > 0) onlineAgentIds.add(id);
   }
 
   const todayStart = new Date();
@@ -73,7 +79,9 @@ export async function GET() {
       activeToolKey: activeRun?.activeToolKey || null,
       activityText:
         activeRun?.activityText ||
-        (isOnline ? 'Đang trực ca 24/7 — sẵn sàng tiếp khách' : 'Đang nghỉ ca (chưa bật template)'),
+        (isOnline
+          ? 'Đang trực ca theo Template — sẵn sàng tiếp khách'
+          : 'Đang nghỉ ca (không có trong Template đang chạy)'),
       handledToday,
       activeRunId: activeRun?.id || null,
     };

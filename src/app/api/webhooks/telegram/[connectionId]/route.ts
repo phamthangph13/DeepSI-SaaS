@@ -251,6 +251,7 @@ export async function POST(
       incomingText: incomingSummary,
       isComment: false,
       targetRecipientId: chatId,
+      customerName: fromName,
       templateOverride: activeTemplate,
       dryRun: false,
     });

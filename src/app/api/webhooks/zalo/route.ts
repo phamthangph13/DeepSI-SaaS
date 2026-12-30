@@ -9,7 +9,7 @@ import { findUserById } from '@/lib/saasStore';
 import { decryptTokenPayload } from '@/lib/platformOAuth';
 import { isWithinOperatingSchedule } from '@/lib/governance';
 import { runAgenticWorkflow } from '@/lib/agentOrchestrator';
-import { sendZaloCustomerMessage, storeZaloMessage } from '@/lib/zaloOaApi';
+import { callZaloOaApi, sendZaloCustomerMessage, storeZaloMessage } from '@/lib/zaloOaApi';
 
 export const maxDuration = 60;
 
@@ -111,13 +111,29 @@ export async function POST(request: Request) {
       const tokens = decryptTokenPayload(conn.encryptedTokens) || {};
       if (typeof tokens.accessToken !== 'string' || !tokens.accessToken) return;
 
+      // Best-effort resolve Zalo follower real display_name (gracefully falls back if geo-blocked)
+      let zaloCustomerName = `Khách Zalo #${senderId.slice(-4)}`;
+      try {
+        const profRes = await callZaloOaApi<{ display_name?: string }>({
+          url: `https://openapi.zalo.me/v3.0/oa/user/detail?data=${encodeURIComponent(JSON.stringify({ user_id: senderId }))}`,
+          method: 'GET',
+          connectionId: conn.id,
+          tokenBundle: tokens,
+        });
+        if (profRes.ok && profRes.data?.display_name?.trim()) {
+          zaloCustomerName = profRes.data.display_name.trim();
+        }
+      } catch {
+        // Ignore profile lookup errors
+      }
+
       // Always persist incoming Zalo message so Live Hub displays it even when Vercel US hits -501
       await storeZaloMessage({
         id: payload.message?.msg_id || `zl-in-${Date.now()}`,
         userId: user.id,
         connectionId: conn.id,
         customerId: senderId,
-        customerName: `Khách Zalo #${senderId.slice(-6)}`,
+        customerName: zaloCustomerName,
         isPage: false,
         text: incomingText,
         attachmentUrl: payload.message?.attachments?.[0]?.payload?.url,
@@ -156,6 +172,7 @@ export async function POST(request: Request) {
       incomingText,
       isComment: false,
       targetRecipientId: senderId,
+      customerName: zaloCustomerName,
       templateOverride: activeTemplate,
       dryRun: false,
     });
